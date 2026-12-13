@@ -1,0 +1,611 @@
+package com.buddy.mobile.ai.audio
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.resume
+
+/**
+ * On-device Speech-To-Text interface (e.g., whisper.cpp / Sherpa-ONNX / Moonshine).
+ */
+interface SpeechToTextEngine {
+    val isOfflineCapable: Boolean
+    suspend fun transcribeUtterance(pcm16Audio: ByteArray, format: AudioFormatConfig): Result<String>
+}
+
+/**
+ * On-device Text-To-Speech interface supporting both local playback and PCM synthesis for robot speaker streaming.
+ */
+interface TextToSpeechEngine {
+    val isSpeaking: StateFlow<Boolean>
+    suspend fun synthesizeToPcm(text: String, format: AudioFormatConfig): Result<ByteArray>
+    suspend fun speakLocally(text: String): Result<Unit>
+    fun stop()
+    fun shutdown()
+}
+
+/**
+ * Bounded jitter buffer with instant clear() for barge-in cancellation.
+ */
+interface AudioJitterBuffer {
+    fun push(frame: ByteArray)
+    fun pop(): ByteArray?
+    fun clear()
+    fun size(): Int
+}
+
+class BoundedAudioJitterBuffer(
+    private val maxFrames: Int = 64
+) : AudioJitterBuffer {
+    init {
+        require(maxFrames > 0) { "maxFrames must be positive" }
+    }
+
+    private val lock = Any()
+    private val queue = ArrayDeque<ByteArray>(maxFrames)
+
+    override fun push(frame: ByteArray) {
+        synchronized(lock) {
+            if (queue.size >= maxFrames) {
+                queue.removeFirst()
+            }
+            queue.addLast(frame.copyOf())
+        }
+    }
+
+    override fun pop(): ByteArray? = synchronized(lock) {
+        if (queue.isEmpty()) null else queue.removeFirst()
+    }
+
+    override fun clear() {
+        synchronized(lock) {
+            queue.clear()
+        }
+    }
+
+    override fun size(): Int = synchronized(lock) { queue.size }
+}
+
+/**
+ * Default SpeechToTextEngine placeholder until local whisper.cpp / Sherpa-ONNX model weights are installed.
+ */
+@Singleton
+class UnconfiguredLocalSpeechToTextEngine @Inject constructor() : SpeechToTextEngine {
+    override val isOfflineCapable: Boolean = true
+
+    override suspend fun transcribeUtterance(
+        pcm16Audio: ByteArray,
+        format: AudioFormatConfig
+    ): Result<String> {
+        if (pcm16Audio.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Audio utterance is empty"))
+        }
+        return Result.failure(
+            IllegalStateException("On-device STT engine model not loaded; provide an STT model or text prompt")
+        )
+    }
+}
+
+/**
+ * Android platform [SpeechToTextEngine] backed by [SpeechRecognizer] + `EXTRA_AUDIO_SOURCE`
+ * (Android 13+ / API 33+), enabling PCM-16 transcription for robot mic streams over Wi-Fi.
+ */
+@Singleton
+class AndroidSpeechToTextEngine @Inject constructor(
+    @ApplicationContext private val context: Context
+) : SpeechToTextEngine {
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override val isOfflineCapable: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+
+    override suspend fun transcribeUtterance(
+        pcm16Audio: ByteArray,
+        format: AudioFormatConfig
+    ): Result<String> {
+        if (pcm16Audio.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Audio utterance is empty"))
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return Result.failure(
+                IllegalStateException("Robot PCM speech-to-text requires Android 13+ or local STT weights")
+            )
+        }
+
+        val hasOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val hasStandard = SpeechRecognizer.isRecognitionAvailable(context)
+        if (!hasOnDevice && !hasStandard) {
+            return Result.failure(IllegalStateException("No speech recognition service available on device"))
+        }
+
+        if (hasOnDevice) {
+            val onDeviceResult = transcribeViaPipe(useOnDevice = true, pcm16Audio = pcm16Audio, format = format)
+            if (onDeviceResult.isSuccess || !hasStandard) {
+                return onDeviceResult
+            }
+        }
+        return transcribeViaPipe(useOnDevice = false, pcm16Audio = pcm16Audio, format = format)
+    }
+
+    private suspend fun transcribeViaPipe(
+        useOnDevice: Boolean,
+        pcm16Audio: ByteArray,
+        format: AudioFormatConfig
+    ): Result<String> {
+        val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrElse {
+            return Result.failure(it)
+        }
+        val readPfd = pipe[0]
+        val writePfd = pipe[1]
+
+        // Stream PCM bytes + 400ms trailing silence asynchronously so large utterances do not block pipe buffer.
+        val writerJob = ioScope.launch {
+            runCatching {
+                ParcelFileDescriptor.AutoCloseOutputStream(writePfd).use { out ->
+                    out.write(pcm16Audio)
+                    val trailingSilenceBytes = (format.sampleRateHz * format.channels * 2 * 400) / 1000
+                    out.write(ByteArray(trailingSilenceBytes))
+                    out.flush()
+                }
+            }.onFailure {
+                runCatching { writePfd.close() }
+            }
+        }
+
+        var recognizer: SpeechRecognizer? = null
+        return try {
+            val result = withTimeoutOrNull(15_000L) {
+                withContext(Dispatchers.Main.immediate) {
+                    val created = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                    } else {
+                        SpeechRecognizer.createSpeechRecognizer(context)
+                    }
+                    recognizer = created
+
+                    suspendCancellableCoroutine<Result<String>> { cont ->
+                        created.setRecognitionListener(object : RecognitionListener {
+                            override fun onReadyForSpeech(params: Bundle?) = Unit
+                            override fun onBeginningOfSpeech() = Unit
+                            override fun onRmsChanged(rmsdB: Float) = Unit
+                            override fun onBufferReceived(buffer: ByteArray?) = Unit
+                            override fun onEndOfSpeech() = Unit
+                            override fun onPartialResults(partialResults: Bundle?) = Unit
+                            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+                            override fun onResults(results: Bundle?) {
+                                val text = results
+                                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                    ?.firstOrNull()
+                                    ?.trim()
+                                    .orEmpty()
+                                if (cont.isActive) cont.resume(Result.success(text))
+                            }
+
+                            override fun onError(error: Int) {
+                                if (!cont.isActive) return
+                                if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                                ) {
+                                    cont.resume(Result.success(""))
+                                } else {
+                                    cont.resume(
+                                        Result.failure(
+                                            IllegalStateException("SpeechRecognizer error code=$error")
+                                        )
+                                    )
+                                }
+                            }
+                        })
+
+                        cont.invokeOnCancellation {
+                            runCatching { created.cancel() }
+                        }
+
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                            )
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readPfd)
+                                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, format.channels)
+                                putExtra(
+                                    RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING,
+                                    AudioFormat.ENCODING_PCM_16BIT
+                                )
+                                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, format.sampleRateHz)
+                            }
+                        }
+                        created.startListening(intent)
+                    }
+                }
+            }
+            result ?: Result.failure(IllegalStateException("Speech recognition timed out"))
+        } finally {
+            writerJob.cancel()
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                runCatching { recognizer?.destroy() }
+                runCatching { readPfd.close() }
+                runCatching { writePfd.close() }
+            }
+        }
+    }
+}
+
+/**
+ * Android platform TextToSpeech adapter implementing [TextToSpeechEngine].
+ */
+@Singleton
+class AndroidTextToSpeechEngine @Inject constructor(
+    @ApplicationContext private val context: Context
+) : TextToSpeechEngine {
+
+    private val _isSpeaking = MutableStateFlow(false)
+    override val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val lock = Any()
+    @Volatile private var tts: TextToSpeech? = null
+    @Volatile private var initDeferred: CompletableDeferred<Boolean>? = null
+
+    private suspend fun ensureInitialized(): Result<TextToSpeech> {
+        tts?.let { existing ->
+            val deferred = initDeferred
+            if (deferred == null || (deferred.isCompleted && deferred.getCompleted())) {
+                return Result.success(existing)
+            }
+        }
+
+        val deferred = synchronized(lock) {
+            initDeferred ?: CompletableDeferred<Boolean>().also { created ->
+                initDeferred = created
+            }
+        }
+
+        if (tts == null) {
+            withContext(Dispatchers.Main.immediate) {
+                if (tts == null) {
+                    tts = TextToSpeech(context) { status ->
+                        val ok = status == TextToSpeech.SUCCESS
+                        if (ok) {
+                            tts?.language = Locale.US
+                        } else {
+                            synchronized(lock) {
+                                tts = null
+                                initDeferred = null
+                            }
+                        }
+                        deferred.complete(ok)
+                    }
+                }
+            }
+        }
+
+        val success = deferred.await()
+        val instance = tts
+        return if (success && instance != null) {
+            Result.success(instance)
+        } else {
+            synchronized(lock) { initDeferred = null }
+            Result.failure(IllegalStateException("Android TextToSpeech initialization failed"))
+        }
+    }
+
+    override suspend fun speakLocally(text: String): Result<Unit> {
+        if (text.isBlank()) return Result.success(Unit)
+        val instance = ensureInitialized().getOrElse { return Result.failure(it) }
+        val utteranceId = UUID.randomUUID().toString()
+
+        return suspendCancellableCoroutine { cont ->
+            _isSpeaking.value = true
+            instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) = Unit
+
+                override fun onDone(id: String?) {
+                    if (id == utteranceId) {
+                        _isSpeaking.value = false
+                        if (cont.isActive) cont.resume(Result.success(Unit))
+                    }
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String?) {
+                    if (id == utteranceId) {
+                        _isSpeaking.value = false
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(IllegalStateException("TTS playback error")))
+                        }
+                    }
+                }
+
+                override fun onError(id: String?, errorCode: Int) {
+                    if (id == utteranceId) {
+                        _isSpeaking.value = false
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(IllegalStateException("TTS playback error: $errorCode")))
+                        }
+                    }
+                }
+
+                override fun onStop(id: String?, interrupted: Boolean) {
+                    if (id == utteranceId) {
+                        _isSpeaking.value = false
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(IllegalStateException("TTS playback interrupted")))
+                        }
+                    }
+                }
+            })
+
+            cont.invokeOnCancellation {
+                stop()
+            }
+
+            val queued = instance.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+            if (queued != TextToSpeech.SUCCESS) {
+                _isSpeaking.value = false
+                if (cont.isActive) {
+                    cont.resume(Result.failure(IllegalStateException("TextToSpeech.speak failed: $queued")))
+                }
+            }
+        }
+    }
+
+    override suspend fun synthesizeToPcm(text: String, format: AudioFormatConfig): Result<ByteArray> {
+        if (text.isBlank()) return Result.success(ByteArray(0))
+        val instance = ensureInitialized().getOrElse { return Result.failure(it) }
+        val utteranceId = UUID.randomUUID().toString()
+        val tempFile = File.createTempFile("buddy_tts_", ".wav", context.cacheDir)
+
+        return try {
+            val synthResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                _isSpeaking.value = true
+                instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) = Unit
+
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId) {
+                            _isSpeaking.value = false
+                            if (cont.isActive) cont.resume(Result.success(Unit))
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId) {
+                            _isSpeaking.value = false
+                            if (cont.isActive) {
+                                cont.resume(Result.failure(IllegalStateException("TTS synthesis failed")))
+                            }
+                        }
+                    }
+
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId) {
+                            _isSpeaking.value = false
+                            if (cont.isActive) {
+                                cont.resume(Result.failure(IllegalStateException("TTS synthesis failed: $errorCode")))
+                            }
+                        }
+                    }
+
+                    override fun onStop(id: String?, interrupted: Boolean) {
+                        if (id == utteranceId) {
+                            _isSpeaking.value = false
+                            if (cont.isActive) {
+                                cont.resume(Result.failure(IllegalStateException("TTS synthesis interrupted")))
+                            }
+                        }
+                    }
+                })
+
+                cont.invokeOnCancellation {
+                    stop()
+                }
+
+                val res = instance.synthesizeToFile(text, Bundle(), tempFile, utteranceId)
+                if (res != TextToSpeech.SUCCESS) {
+                    _isSpeaking.value = false
+                    if (cont.isActive) {
+                        cont.resume(Result.failure(IllegalStateException("synthesizeToFile failed: $res")))
+                    }
+                }
+            }
+
+            synthResult.map {
+                val wavBytes = tempFile.readBytes()
+                convertWavToPcm16(
+                    wavBytes = wavBytes,
+                    targetSampleRateHz = format.sampleRateHz,
+                    targetChannels = format.channels
+                )
+            }
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
+    override fun stop() {
+        _isSpeaking.value = false
+        runCatching { tts?.stop() }
+    }
+
+    override fun shutdown() {
+        stop()
+        synchronized(lock) {
+            runCatching { tts?.shutdown() }
+            tts = null
+            initDeferred = null
+        }
+    }
+
+    companion object {
+        private const val WAV_HEADER_BYTES = 44
+
+        internal fun stripWavHeader(wavBytes: ByteArray): ByteArray {
+            if (wavBytes.size <= WAV_HEADER_BYTES) return ByteArray(0)
+            // Locate "data" subchunk if present, else fall back to standard 44-byte RIFF header.
+            for (i in 12 until wavBytes.size - 8) {
+                if (wavBytes[i] == 'd'.code.toByte() &&
+                    wavBytes[i + 1] == 'a'.code.toByte() &&
+                    wavBytes[i + 2] == 't'.code.toByte() &&
+                    wavBytes[i + 3] == 'a'.code.toByte()
+                ) {
+                    val dataStart = i + 8
+                    if (dataStart <= wavBytes.size) {
+                        return wavBytes.copyOfRange(dataStart, wavBytes.size)
+                    }
+                }
+            }
+            return wavBytes.copyOfRange(WAV_HEADER_BYTES, wavBytes.size)
+        }
+
+        /**
+         * Parses a RIFF/WAVE file, converts channels, and resamples PCM-16 audio to
+         * [targetSampleRateHz] / [targetChannels] so ESP32-S3 I2S receives the exact contract format.
+         */
+        internal fun convertWavToPcm16(
+            wavBytes: ByteArray,
+            targetSampleRateHz: Int,
+            targetChannels: Int
+        ): ByteArray {
+            if (wavBytes.size <= WAV_HEADER_BYTES) return ByteArray(0)
+            val isRiff = wavBytes[0] == 'R'.code.toByte() &&
+                wavBytes[1] == 'I'.code.toByte() &&
+                wavBytes[2] == 'F'.code.toByte() &&
+                wavBytes[3] == 'F'.code.toByte()
+            val isWave = wavBytes[8] == 'W'.code.toByte() &&
+                wavBytes[9] == 'A'.code.toByte() &&
+                wavBytes[10] == 'V'.code.toByte() &&
+                wavBytes[11] == 'E'.code.toByte()
+            if (!isRiff || !isWave) {
+                return stripWavHeader(wavBytes)
+            }
+
+            var audioFormat = 1
+            var numChannels = 1
+            var sourceSampleRate = targetSampleRateHz
+            var bitsPerSample = 16
+            var dataStart = -1
+            var dataEnd = -1
+
+            var offset = 12
+            while (offset + 8 <= wavBytes.size) {
+                val id0 = wavBytes[offset].toInt().toChar()
+                val id1 = wavBytes[offset + 1].toInt().toChar()
+                val id2 = wavBytes[offset + 2].toInt().toChar()
+                val id3 = wavBytes[offset + 3].toInt().toChar()
+                val chunkId = "$id0$id1$id2$id3"
+                val chunkSize = ByteBuffer.wrap(wavBytes, offset + 4, 4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .int
+                if (chunkSize < 0) break
+
+                val bodyStart = offset + 8
+                val bodyEnd = minOf(bodyStart + chunkSize, wavBytes.size)
+
+                if (chunkId == "fmt " && bodyEnd - bodyStart >= 16) {
+                    val fmtBuf = ByteBuffer.wrap(wavBytes, bodyStart, 16)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                    audioFormat = fmtBuf.short.toInt() and 0xFFFF
+                    numChannels = fmtBuf.short.toInt() and 0xFFFF
+                    sourceSampleRate = fmtBuf.int
+                    fmtBuf.int // byteRate
+                    fmtBuf.short // blockAlign
+                    bitsPerSample = fmtBuf.short.toInt() and 0xFFFF
+                } else if (chunkId == "data") {
+                    dataStart = bodyStart
+                    dataEnd = bodyEnd
+                    break
+                }
+
+                offset = bodyStart + chunkSize + (chunkSize and 1)
+            }
+
+            if (dataStart < 0 || dataEnd <= dataStart) {
+                return stripWavHeader(wavBytes)
+            }
+            if (audioFormat != 1 || bitsPerSample != 16 || numChannels <= 0 || sourceSampleRate <= 0) {
+                return wavBytes.copyOfRange(dataStart, dataEnd)
+            }
+            if (sourceSampleRate == targetSampleRateHz && numChannels == targetChannels) {
+                return wavBytes.copyOfRange(dataStart, dataEnd)
+            }
+
+            val bytesPerSourceFrame = numChannels * 2
+            val sourceFrameCount = (dataEnd - dataStart) / bytesPerSourceFrame
+            if (sourceFrameCount <= 0) return ByteArray(0)
+
+            val monoSamples = ShortArray(sourceFrameCount)
+            val dataBuf = ByteBuffer.wrap(wavBytes, dataStart, sourceFrameCount * bytesPerSourceFrame)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until sourceFrameCount) {
+                var sum = 0
+                for (ch in 0 until numChannels) {
+                    sum += dataBuf.short.toInt()
+                }
+                monoSamples[i] = (sum / numChannels).coerceIn(-32768, 32767).toShort()
+            }
+
+            val resampledCount = if (sourceSampleRate == targetSampleRateHz) {
+                sourceFrameCount
+            } else {
+                ((sourceFrameCount.toLong() * targetSampleRateHz) / sourceSampleRate)
+                    .toInt()
+                    .coerceAtLeast(1)
+            }
+
+            val outBytes = ByteArray(resampledCount * targetChannels * 2)
+            val outBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until resampledCount) {
+                val sample = if (sourceSampleRate == targetSampleRateHz) {
+                    monoSamples[i]
+                } else {
+                    val srcPos = i.toDouble() * sourceSampleRate / targetSampleRateHz
+                    val idx0 = srcPos.toInt().coerceIn(0, sourceFrameCount - 1)
+                    val idx1 = (idx0 + 1).coerceIn(0, sourceFrameCount - 1)
+                    val frac = srcPos - idx0
+                    val interp = monoSamples[idx0] * (1.0 - frac) + monoSamples[idx1] * frac
+                    interp.toInt().coerceIn(-32768, 32767).toShort()
+                }
+                repeat(targetChannels) {
+                    outBuf.putShort(sample)
+                }
+            }
+            return outBytes
+        }
+    }
+}

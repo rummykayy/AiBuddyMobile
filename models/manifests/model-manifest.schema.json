@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buddy.mobile.ai/schemas/model-manifest.schema.json",
+  "title": "Buddy Mobile AI Signed Model Catalogue & Manifest Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at",
+    "models"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ModelManifest"
+      }
+    }
+  },
+  "$defs": {
+    "ModelManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model_id",
+        "display_name",
+        "family",
+        "parameter_size_b",
+        "quantization",
+        "file_name",
+        "file_size_bytes",
+        "sha256",
+        "download_url",
+        "min_ram_mb",
+        "recommended_context_size",
+        "max_context_cap",
+        "license_id",
+        "commercial_allowed",
+        "signature_algorithm",
+        "signature_base64",
+        "key_id",
+        "version"
+      ],
+      "properties": {
+        "model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "family": {
+          "type": "string"
+        },
+        "parameter_size_b": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "quantization": {
+          "type": "string"
+        },
+        "file_name": {
+          "type": "string",
+          "pattern": "\\.gguf$"
+        },
+        "file_size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "download_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "min_ram_mb": {
+          "type": "integer",
+          "minimum": 2048
+        },
+        "recommended_context_size": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 4096
+        },
+        "max_context_cap": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 4096
+        },
+        "license_id": {
+          "type": "string"
+        },
+        "commercial_allowed": {
+          "type": "boolean"
+        },
+        "signature_algorithm": {
+          "type": "string",
+          "enum": ["Ed25519", "SHA256withECDSA"]
+        },
+        "signature_base64": {
+          "type": "string"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "benchmark_baseline_tok_per_sec": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,301 @@
+package com.buddy.mobile.ai.audio
+
+import com.buddy.mobile.connectivity.protocol.BinaryAudioFrame
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AudioPipelineTest {
+
+    private class FakeSttEngine(
+        private val responseText: String = "hello buddy"
+    ) : SpeechToTextEngine {
+        override val isOfflineCapable: Boolean = true
+        val transcribedChunks = mutableListOf<ByteArray>()
+
+        override suspend fun transcribeUtterance(
+            pcm16Audio: ByteArray,
+            format: AudioFormatConfig
+        ): Result<String> {
+            transcribedChunks.add(pcm16Audio)
+            return Result.success(responseText)
+        }
+    }
+
+    private class FakeTtsEngine(
+        private val hangOnSpeak: Boolean = false
+    ) : TextToSpeechEngine {
+        private val _isSpeaking = MutableStateFlow(false)
+        override val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+        var speakLocallyCount = 0
+        var synthesizeCount = 0
+        var stopCount = 0
+        var pcmToReturn = ByteArray(1280) { 0x11 }
+        private var activeGate: CompletableDeferred<Unit>? = null
+
+        override suspend fun synthesizeToPcm(
+            text: String,
+            format: AudioFormatConfig
+        ): Result<ByteArray> {
+            synthesizeCount++
+            _isSpeaking.value = true
+            if (hangOnSpeak) {
+                val gate = CompletableDeferred<Unit>()
+                activeGate = gate
+                gate.await()
+            }
+            _isSpeaking.value = false
+            return Result.success(pcmToReturn)
+        }
+
+        override suspend fun speakLocally(text: String): Result<Unit> {
+            speakLocallyCount++
+            _isSpeaking.value = true
+            if (hangOnSpeak) {
+                val gate = CompletableDeferred<Unit>()
+                activeGate = gate
+                gate.await()
+            }
+            _isSpeaking.value = false
+            return Result.success(Unit)
+        }
+
+        override fun stop() {
+            stopCount++
+            _isSpeaking.value = false
+            activeGate?.let { gate ->
+                if (!gate.isCompleted) {
+                    gate.complete(Unit)
+                }
+            }
+        }
+
+        override fun shutdown() {
+            stop()
+        }
+    }
+
+    private fun pcmFrameWithAmplitude(amplitude: Short, samples: Int = 320): ByteArray {
+        val buf = ByteBuffer.allocate(samples * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(samples) { buf.putShort(amplitude) }
+        return buf.array()
+    }
+
+    @Test
+    fun energyVad_detectsSpeechStartActiveAndEndWithHangover() {
+        val vad = EnergyFrameVadDetector(
+            speechRmsThreshold = 400.0,
+            startTriggerFrames = 2,
+            hangoverSilenceFrames = 2
+        )
+        val silence = pcmFrameWithAmplitude(10)
+        val speech = pcmFrameWithAmplitude(2000)
+
+        assertEquals(VadEventType.SILENCE, vad.processPcm16Frame(silence).type)
+        assertEquals(VadEventType.SILENCE, vad.processPcm16Frame(speech).type)
+        assertEquals(VadEventType.SPEECH_START, vad.processPcm16Frame(speech).type)
+        assertEquals(VadEventType.SPEECH_ACTIVE, vad.processPcm16Frame(speech).type)
+        assertEquals(VadEventType.SPEECH_ACTIVE, vad.processPcm16Frame(silence).type)
+        assertEquals(VadEventType.SPEECH_END, vad.processPcm16Frame(silence).type)
+        assertEquals(VadEventType.SILENCE, vad.processPcm16Frame(silence).type)
+    }
+
+    @Test
+    fun pipeline_enforcesExplicitAudioSource_robotMicVsPhoneMic() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector(speechRmsThreshold = 400.0, startTriggerFrames = 1, hangoverSilenceFrames = 1)
+        val stt = FakeSttEngine("from robot mic")
+        val tts = FakeTtsEngine()
+        val pipeline = AudioPipeline(vad, stt, tts, BoundedAudioJitterBuffer(), dispatcher)
+
+        val events = mutableListOf<AudioPipelineEvent>()
+        val collectJob = launch { pipeline.events.collect { events.add(it) } }
+        advanceUntilIdle()
+
+        pipeline.configureRouting(
+            AudioRoutingConfig(
+                robotId = "robot-1",
+                source = AudioSource.ROBOT_MIC_WIFI,
+                sink = AudioSink.ROBOT_SPEAKER_WIFI
+            )
+        )
+
+        // Phone mic audio must be ignored when ROBOT_MIC_WIFI is selected
+        pipeline.ingestPhoneAudioFrame("robot-1", pcmFrameWithAmplitude(3000), isLastFrame = true)
+        assertTrue(stt.transcribedChunks.isEmpty())
+
+        // Robot mic audio over Wi-Fi must be accepted and transcribed
+        val robotFrame = BinaryAudioFrame(
+            flags = BinaryAudioFrame.FLAG_LAST_FRAME,
+            streamIdHash = "robot-1".hashCode(),
+            sequence = 1L,
+            timestampMs = 20L,
+            audioBytes = pcmFrameWithAmplitude(3000)
+        )
+        pipeline.ingestRobotAudioFrame("robot-1", robotFrame)
+        advanceUntilIdle()
+
+        assertEquals(1, stt.transcribedChunks.size)
+        val transcriptEvents = events.filterIsInstance<AudioPipelineEvent.TranscriptReady>()
+        assertEquals(1, transcriptEvents.size)
+        assertEquals("from robot mic", transcriptEvents.first().text)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun pipeline_routesPlaybackToRobotSpeakerOrPhoneSpeaker() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector()
+        val stt = FakeSttEngine()
+        val tts = FakeTtsEngine().apply {
+            pcmToReturn = ByteArray(1000) { 0x22 } // 640 + 360 -> 2 frames
+        }
+        val pipeline = AudioPipeline(vad, stt, tts, BoundedAudioJitterBuffer(), dispatcher)
+
+        val events = mutableListOf<AudioPipelineEvent>()
+        val collectJob = launch { pipeline.events.collect { events.add(it) } }
+        advanceUntilIdle()
+
+        pipeline.configureRouting(
+            AudioRoutingConfig("robot-1", AudioSource.ROBOT_MIC_WIFI, AudioSink.ROBOT_SPEAKER_WIFI)
+        )
+        pipeline.speakResponse("robot-1", "Hello there")
+        advanceUntilIdle()
+
+        assertEquals(1, tts.synthesizeCount)
+        assertEquals(0, tts.speakLocallyCount)
+        val outbound = events.filterIsInstance<AudioPipelineEvent.OutboundRobotAudioFrame>()
+        assertEquals(2, outbound.size)
+        assertFalse(outbound[0].frame.isLastFrame)
+        assertTrue(outbound[1].frame.isLastFrame)
+
+        pipeline.configureRouting(
+            AudioRoutingConfig("robot-1", AudioSource.PHONE_MIC, AudioSink.PHONE_SPEAKER)
+        )
+        pipeline.speakResponse("robot-1", "Local reply")
+        advanceUntilIdle()
+        assertEquals(1, tts.speakLocallyCount)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun pipeline_bargeInCancelsTtsClearsJitterBufferAndEmitsEvent() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector(speechRmsThreshold = 400.0, startTriggerFrames = 1, hangoverSilenceFrames = 1)
+        val stt = FakeSttEngine()
+        val tts = FakeTtsEngine(hangOnSpeak = true)
+        val jitter = BoundedAudioJitterBuffer()
+        val pipeline = AudioPipeline(vad, stt, tts, jitter, dispatcher)
+
+        val events = mutableListOf<AudioPipelineEvent>()
+        val collectJob = launch { pipeline.events.collect { events.add(it) } }
+        advanceUntilIdle()
+
+        pipeline.configureRouting(
+            AudioRoutingConfig("robot-1", AudioSource.ROBOT_MIC_WIFI, AudioSink.PHONE_SPEAKER)
+        )
+        val speechJob = pipeline.speakResponse("robot-1", "A long story")
+        advanceUntilIdle()
+        jitter.push(ByteArray(640))
+        assertEquals(AudioPipelineState.SPEAKING, pipeline.state.value)
+        assertEquals(1, pipeline.pendingJitterFramesCount())
+
+        // Incoming speech while SPEAKING triggers automatic VAD barge-in
+        val interruptFrame = BinaryAudioFrame(
+            streamIdHash = "robot-1".hashCode(),
+            sequence = 2L,
+            timestampMs = 40L,
+            audioBytes = pcmFrameWithAmplitude(3500)
+        )
+        pipeline.ingestRobotAudioFrame("robot-1", interruptFrame)
+        advanceUntilIdle()
+
+        assertTrue(speechJob?.isCancelled == true || speechJob?.isCompleted == true)
+        assertTrue(tts.stopCount >= 1)
+        assertEquals(0, pipeline.pendingJitterFramesCount())
+        val bargeInEvents = events.filterIsInstance<AudioPipelineEvent.BargeInTriggered>()
+        assertEquals(1, bargeInEvents.size)
+        assertEquals("robot-1", bargeInEvents.first().robotId)
+
+        collectJob.cancel()
+    }
+
+    private fun buildPcm16Wav(
+        sampleRateHz: Int,
+        channels: Int,
+        interleavedSamples: ShortArray
+    ): ByteArray {
+        val dataBytes = interleavedSamples.size * 2
+        val byteRate = sampleRateHz * channels * 2
+        val blockAlign = channels * 2
+        val buf = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+        buf.putInt(36 + dataBytes)
+        buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+        buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+        buf.putInt(16) // PCM fmt chunk size
+        buf.putShort(1) // AudioFormat = 1 (PCM)
+        buf.putShort(channels.toShort())
+        buf.putInt(sampleRateHz)
+        buf.putInt(byteRate)
+        buf.putShort(blockAlign.toShort())
+        buf.putShort(16) // bitsPerSample
+        buf.put("data".toByteArray(Charsets.US_ASCII))
+        buf.putInt(dataBytes)
+        for (sample in interleavedSamples) {
+            buf.putShort(sample)
+        }
+        return buf.array()
+    }
+
+    @Test
+    fun ttsConvertWavToPcm16_resamples24kHzAnd22050HzTo16kHzMonoPcm16() {
+        // 1. 24 kHz mono (100 ms = 2400 frames) -> 16 kHz mono (1600 frames = 3200 bytes)
+        val samples24k = ShortArray(2400) { idx ->
+            (kotlin.math.sin(2.0 * Math.PI * 440.0 * idx / 24_000.0) * 12_000.0).toInt().toShort()
+        }
+        val wav24k = buildPcm16Wav(sampleRateHz = 24_000, channels = 1, interleavedSamples = samples24k)
+        val pcmFrom24k = AndroidTextToSpeechEngine.convertWavToPcm16(
+            wavBytes = wav24k,
+            targetSampleRateHz = 16_000,
+            targetChannels = 1
+        )
+        assertEquals(1600 * 2, pcmFrom24k.size)
+        val outBuf24k = ByteBuffer.wrap(pcmFrom24k).order(ByteOrder.LITTLE_ENDIAN)
+        val resampled24k = ShortArray(1600) { outBuf24k.short }
+        assertEquals(samples24k[0], resampled24k[0])
+        assertEquals(samples24k[240], resampled24k[160])
+
+        // 2. 22.05 kHz stereo (100 ms = 2205 frames) -> 16 kHz mono (1600 frames = 3200 bytes)
+        val samples22kStereo = ShortArray(2205 * 2) { i ->
+            if (i % 2 == 0) 4000.toShort() else 2000.toShort()
+        }
+        val wav22k = buildPcm16Wav(sampleRateHz = 22_050, channels = 2, interleavedSamples = samples22kStereo)
+        val pcmFrom22k = AndroidTextToSpeechEngine.convertWavToPcm16(
+            wavBytes = wav22k,
+            targetSampleRateHz = 16_000,
+            targetChannels = 1
+        )
+        assertEquals(1600 * 2, pcmFrom22k.size)
+        val outBuf22k = ByteBuffer.wrap(pcmFrom22k).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(1600) {
+            assertEquals(3000.toShort(), outBuf22k.short)
+        }
+    }
+}

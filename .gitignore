@@ -1,0 +1,42 @@
+# Android / Gradle
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.iml
+.gradle/
+**/build/
+local.properties
+.cxx/
+captures/
+.idea/
+*.jks
+*.keystore
+
+# Models (never bundle or commit GGUF binaries)
+*.gguf
+*.bin
+models/weights/
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.sqlite3
+
+# Certificates / Keys
+*.pem
+*.key
+*.p12
+*.pfx
+
+# OS / Logs
+.DS_Store
+Thumbs.db
+*.log

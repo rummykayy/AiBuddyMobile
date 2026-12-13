@@ -1,0 +1,80 @@
+{
+  "schema_version": 2,
+  "abi": "arm64-v8a",
+  "runtime": "llama.cpp-b9999-cpu",
+  "require_explicit_qualification": true,
+  "global_gates": {
+    "max_model_load_time_ms": 10000,
+    "max_ble_reconnect_latency_ms": 3000,
+    "max_wifi_reconnect_latency_ms": 2000,
+    "max_battery_drop_percent_per_run": 5,
+    "min_starting_battery_percent": 15,
+    "max_paired_robots": 5,
+    "max_active_local_generations": 1,
+    "max_queued_requests": 3,
+    "reject_on_cross_robot_leakage": true
+  },
+  "profiles": [
+    {
+      "ram_tier": "4GB",
+      "min_total_ram_mb": 3200,
+      "max_total_ram_mb": 4999,
+      "candidate_model_id": "qwen2.5-0.5b-instruct-q4_k_m",
+      "min_context_cap": 1024,
+      "recommended_context": 1536,
+      "max_context_cap": 2048,
+      "recommended_threads": 4,
+      "min_acceptable_tok_per_sec": 8.0,
+      "max_ttft_ms": 1800,
+      "max_peak_native_rss_mb": 1100,
+      "thermal_step_down_status": "MODERATE",
+      "lmkd_guard_enabled": true
+    },
+    {
+      "ram_tier": "6GB",
+      "min_total_ram_mb": 5000,
+      "max_total_ram_mb": 6999,
+      "candidate_model_id": "qwen2.5-1.5b-instruct-q4_k_m",
+      "min_context_cap": 1024,
+      "recommended_context": 2048,
+      "max_context_cap": 2048,
+      "recommended_threads": 4,
+      "min_acceptable_tok_per_sec": 8.0,
+      "max_ttft_ms": 2000,
+      "max_peak_native_rss_mb": 1750,
+      "thermal_step_down_status": "MODERATE",
+      "lmkd_guard_enabled": true
+    },
+    {
+      "ram_tier": "8GB",
+      "min_total_ram_mb": 7000,
+      "max_total_ram_mb": 10499,
+      "candidate_model_id": "qwen2.5-1.5b-instruct-q4_k_m",
+      "benchmark_gated_upgrade_model_id": "qwen2.5-3b-instruct-q4_k_m",
+      "min_context_cap": 1024,
+      "recommended_context": 2048,
+      "max_context_cap": 4096,
+      "recommended_threads": 4,
+      "min_acceptable_tok_per_sec": 10.0,
+      "max_ttft_ms": 2200,
+      "max_peak_native_rss_mb": 2500,
+      "thermal_step_down_status": "MODERATE",
+      "lmkd_guard_enabled": true
+    },
+    {
+      "ram_tier": "12GB+",
+      "min_total_ram_mb": 10500,
+      "max_total_ram_mb": null,
+      "candidate_model_id": "qwen2.5-3b-instruct-q4_k_m",
+      "min_context_cap": 1024,
+      "recommended_context": 4096,
+      "max_context_cap": 4096,
+      "recommended_threads": 4,
+      "min_acceptable_tok_per_sec": 8.0,
+      "max_ttft_ms": 2500,
+      "max_peak_native_rss_mb": 3400,
+      "thermal_step_down_status": "MODERATE",
+      "lmkd_guard_enabled": false
+    }
+  ]
+}

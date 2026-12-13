@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Buddy Mobile AI — Laptop Test Bench</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #e6e8ec; margin: 0; padding: 20px; }
+  main { max-width: 1020px; margin: 0 auto; display: grid; gap: 16px; }
+  h1 { margin: 0; font-size: 22px; }
+  .sub { color: #9aa3b2; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .card { background: #181b22; border: 1px solid #282d38; border-radius: 12px; padding: 16px; }
+  .card h2 { margin: 0 0 10px 0; font-size: 16px; color: #8ab4f8; }
+  label { display: block; font-size: 12px; color: #9aa3b2; margin-top: 8px; }
+  input, select { width: 100%; box-sizing: border-box; padding: 8px 10px; margin-top: 4px; border-radius: 8px; border: 1px solid #303746; background: #0f1115; color: #fff; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  button { padding: 8px 14px; border-radius: 8px; border: none; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #2d3544; }
+  button.danger { background: #dc2626; }
+  button.ok { background: #16a34a; }
+  pre { background: #0a0c10; border: 1px solid #222733; border-radius: 8px; padding: 10px; max-height: 220px; overflow: auto; font-size: 12px; white-space: pre-wrap; margin: 10px 0 0 0; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: #242b38; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <h1>Buddy Mobile AI — Laptop Test Bench <span class="pill">Local Dev Only</span></h1>
+    <div class="sub">Test Buddy Cloud API (FastAPI + Postgres + Redis + MinIO) and Mock ESP32-S3 WebSocket robot directly from your laptop before Play Store release.</div>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>1. Buddy Cloud Health &amp; Auth</h2>
+      <div class="row">
+        <button onclick="checkHealth()">Check /health &amp; /ready</button>
+        <button class="secondary" onclick="window.open('/docs','_blank')">Open Swagger /docs</button>
+      </div>
+      <label>Email</label>
+      <input id="email" value="pilot@buddyrobot.local" />
+      <label>Password (min 8 chars)</label>
+      <input id="password" type="password" value="PilotTest123!" />
+      <div class="row">
+        <button onclick="authCall('/api/v1/auth/register')">Register</button>
+        <button class="ok" onclick="authCall('/api/v1/auth/login')">Login</button>
+      </div>
+      <pre id="authOut">Not signed in yet.</pre>
+    </section>
+
+    <section class="card">
+      <h2>2. Robots, Models &amp; Memory Sync</h2>
+      <label>Robot ID</label>
+      <input id="robotId" value="buddy-mock-s3-001" />
+      <div class="row">
+        <button onclick="registerRobot()">Register Robot</button>
+        <button class="secondary" onclick="apiGet('/api/v1/robots', 'cloudOut')">List Robots</button>
+      </div>
+      <div class="row">
+        <button class="secondary" onclick="apiGet('/api/v1/models/catalogue', 'cloudOut')">Model Catalogue</button>
+        <button class="secondary" onclick="apiGet('/api/v1/usage/summary', 'cloudOut')">Usage Quota</button>
+      </div>
+      <label>Test Memory Fact</label>
+      <input id="memText" value="User prefers concise replies in English." />
+      <div class="row">
+        <button onclick="createMemory()">Save Memory</button>
+        <button class="secondary" onclick="apiGet('/api/v1/memory', 'cloudOut')">List Memories</button>
+      </div>
+      <pre id="cloudOut">Sign in first to call authenticated Buddy Cloud APIs.</pre>
+    </section>
+
+    <section class="card">
+      <h2>3. Mock ESP32-S3 WebSocket Robot</h2>
+      <label>WebSocket URL (mock_buddy_robot.py)</label>
+      <input id="wsUrl" value="ws://127.0.0.1:8765" />
+      <div class="row">
+        <button class="ok" onclick="wsConnect()">Connect</button>
+        <button class="secondary" onclick="wsDisconnect()">Disconnect</button>
+      </div>
+      <div class="row">
+        <button onclick="wsCommand('nod')">Nod</button>
+        <button onclick="wsCommand('forward')">Forward</button>
+        <button class="danger" onclick="wsCommand('stop', 'safety')">E-STOP</button>
+        <button class="secondary" onclick="wsHeartbeat()">Heartbeat</button>
+      </div>
+      <pre id="wsOut">WebSocket disconnected.</pre>
+    </section>
+  </div>
+</main>
+<script>
+let accessToken = '';
+let ws = null;
+let wsSeq = 1;
+
+function log(id, obj) {
+  const el = document.getElementById(id);
+  el.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+}
+
+async function checkHealth() {
+  const h = await fetch('/health').then(r => r.json());
+  const rdy = await fetch('/ready').then(r => r.json());
+  log('authOut', { health: h, ready: rdy });
+}
+
+async function authCall(path) {
+  const email = document.getElementById('email').value;
+  const password = document.getElementById('password').value;
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, display_name: 'Pilot User' })
+  });
+  const data = await res.json();
+  if (data.access_token) accessToken = data.access_token;
+  log('authOut', { status: res.status, ...data });
+}
+
+async function apiGet(path, targetId) {
+  const res = await fetch(path, { headers: { Authorization: 'Bearer ' + accessToken } });
+  log(targetId, { status: res.status, body: await res.json() });
+}
+
+async function registerRobot() {
+  const robotId = document.getElementById('robotId').value;
+  const res = await fetch('/api/v1/robots/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + accessToken },
+    body: JSON.stringify({ robot_id: robotId, display_name: 'Buddy Pilot S3', firmware_version: '0.1.0-mock' })
+  });
+  log('cloudOut', { status: res.status, body: await res.json() });
+}
+
+async function createMemory() {
+  const robotId = document.getElementById('robotId').value;
+  const content = document.getElementById('memText').value;
+  const res = await fetch('/api/v1/memory', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + accessToken },
+    body: JSON.stringify({
+      memory_id: crypto.randomUUID(),
+      robot_id: robotId,
+      category: 'long_term',
+      content,
+      version: 1
+    })
+  });
+  log('cloudOut', { status: res.status, body: await res.json() });
+}
+
+function envelope(type, payload) {
+  return JSON.stringify({
+    protocol_version: 1,
+    robot_id: document.getElementById('robotId').value,
+    session_id: 'laptop-bench-session',
+    message_id: crypto.randomUUID(),
+    sequence: wsSeq++,
+    type,
+    timestamp: Math.floor(Date.now() / 1000),
+    payload
+  });
+}
+
+function wsConnect() {
+  const url = document.getElementById('wsUrl').value;
+  ws = new WebSocket(url);
+  ws.onopen = () => {
+    log('wsOut', 'Connected to ' + url + '\nSending session.start...');
+    ws.send(envelope('session.start', { supported_versions: [1], client_id: 'laptop-bench', auth_token: 'dev-bench' }));
+  };
+  ws.onmessage = (ev) => {
+    const cur = document.getElementById('wsOut').textContent;
+    document.getElementById('wsOut').textContent = (cur + '\n<< ' + ev.data).slice(-3000);
+  };
+  ws.onerror = () => log('wsOut', 'WebSocket error — ensure mock_buddy_robot.py is running on ' + url);
+  ws.onclose = () => {
+    const cur = document.getElementById('wsOut').textContent;
+    document.getElementById('wsOut').textContent = cur + '\n[Disconnected]';
+  };
+}
+
+function wsDisconnect() {
+  if (ws) { ws.send(envelope('session.end', { reason: 'bench_close' })); ws.close(); }
+}
+
+function wsCommand(action, priority = 'normal') {
+  if (!ws || ws.readyState !== 1) return log('wsOut', 'Connect WebSocket first.');
+  ws.send(envelope('robot.command', { action, duration_ms: 800, speed: 0.5, priority }));
+}
+
+function wsHeartbeat() {
+  if (!ws || ws.readyState !== 1) return log('wsOut', 'Connect WebSocket first.');
+  ws.send(envelope('connection.heartbeat', { uptime_ms: Math.floor(performance.now()) }));
+}
+</script>
+</body>
+</html>

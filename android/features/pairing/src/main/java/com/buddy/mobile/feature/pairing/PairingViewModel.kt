@@ -1,0 +1,286 @@
+package com.buddy.mobile.feature.pairing
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.buddy.mobile.ai.conversation.RobotConnectionMode
+import com.buddy.mobile.ai.conversation.RobotManager
+import com.buddy.mobile.connectivity.ble.BleConnectionState
+import com.buddy.mobile.connectivity.ble.BuddyBleClient
+import com.buddy.mobile.connectivity.ble.DiscoveredRobot
+import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
+import com.buddy.mobile.connectivity.websocket.WebSocketEndpointConfig
+import com.buddy.mobile.connectivity.wifi.DiscoveredWifiRobot
+import com.buddy.mobile.connectivity.wifi.WifiDiscoveryManager
+import com.buddy.mobile.connectivity.wifi.WifiProvisionConfig
+import com.buddy.mobile.connectivity.wifi.WifiProvisioningCoordinator
+import com.buddy.mobile.core.common.BuddyLimits
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.nio.charset.StandardCharsets
+import javax.inject.Inject
+
+data class PairingUiState(
+    val bleState: BleConnectionState = BleConnectionState.DISCONNECTED,
+    val isScanningBle: Boolean = false,
+    val isDiscoveringWifi: Boolean = false,
+    val discoveredBleRobots: List<DiscoveredRobot> = emptyList(),
+    val discoveredWifiRobots: List<DiscoveredWifiRobot> = emptyList(),
+    val pairedCount: Int = 0,
+    val maxPairedRobots: Int = BuddyLimits.MAX_PAIRED_ROBOTS,
+    val selectedRobotId: String = "buddy-esp32-01",
+    val displayName: String = "Buddy Mini 1",
+    val wifiSsid: String = "",
+    val wifiPsk: String = "",
+    val wsHost: String = "192.168.1.50",
+    val wsPort: String = "8765",
+    val useTls: Boolean = true,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+)
+
+@HiltViewModel
+class PairingViewModel @Inject constructor(
+    private val bleClient: BuddyBleClient,
+    private val wifiDiscoveryManager: WifiDiscoveryManager,
+    private val wifiProvisioningCoordinator: WifiProvisioningCoordinator,
+    private val webSocketClient: BuddyWebSocketClient,
+    private val robotManager: RobotManager
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(PairingUiState())
+    val uiState: StateFlow<PairingUiState> = _uiState.asStateFlow()
+
+    private var bleScanJob: Job? = null
+    private var wifiScanJob: Job? = null
+    private var activeBleSessionKey: ByteArray? = null
+
+    init {
+        viewModelScope.launch {
+            bleClient.connectionState.collect { state ->
+                _uiState.update { it.copy(bleState = state) }
+            }
+        }
+        viewModelScope.launch {
+            robotManager.robots.collect { map ->
+                _uiState.update { it.copy(pairedCount = map.size) }
+            }
+        }
+    }
+
+    fun updateField(
+        robotId: String? = null,
+        displayName: String? = null,
+        wifiSsid: String? = null,
+        wifiPsk: String? = null,
+        wsHost: String? = null,
+        wsPort: String? = null,
+        useTls: Boolean? = null
+    ) {
+        _uiState.update { cur ->
+            cur.copy(
+                selectedRobotId = robotId ?: cur.selectedRobotId,
+                displayName = displayName ?: cur.displayName,
+                wifiSsid = wifiSsid ?: cur.wifiSsid,
+                wifiPsk = wifiPsk ?: cur.wifiPsk,
+                wsHost = wsHost ?: cur.wsHost,
+                wsPort = wsPort ?: cur.wsPort,
+                useTls = useTls ?: cur.useTls,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun startBleScan() {
+        bleScanJob?.cancel()
+        _uiState.update { it.copy(isScanningBle = true, errorMessage = null, discoveredBleRobots = emptyList()) }
+        bleScanJob = viewModelScope.launch {
+            bleClient.scanForRobots()
+                .catch { err ->
+                    _uiState.update {
+                        it.copy(isScanningBle = false, errorMessage = "BLE scan error: ${err.message}")
+                    }
+                }
+                .collect { found ->
+                    _uiState.update { cur ->
+                        val updated = (cur.discoveredBleRobots.filterNot { it.address == found.address } + found)
+                        cur.copy(discoveredBleRobots = updated)
+                    }
+                }
+        }
+    }
+
+    fun stopBleScan() {
+        bleScanJob?.cancel()
+        bleScanJob = null
+        _uiState.update { it.copy(isScanningBle = false) }
+    }
+
+    fun connectAndPairBle(device: DiscoveredRobot, sharedSecretInput: String = "buddy-dev-secret") {
+        stopBleScan()
+        viewModelScope.launch {
+            val connectResult = bleClient.connect(device.address)
+            if (connectResult.isFailure) {
+                _uiState.update {
+                    it.copy(errorMessage = "BLE connect failed: ${connectResult.exceptionOrNull()?.message}")
+                }
+                return@launch
+            }
+            val info = bleClient.readDeviceInfo().getOrElse { err ->
+                _uiState.update { it.copy(errorMessage = "Read device info failed: ${err.message}") }
+                return@launch
+            }
+            val secretBytes = sharedSecretInput.toByteArray(StandardCharsets.UTF_8)
+            val pairing = bleClient.performPairingChallenge(info.robotId, secretBytes).getOrElse { err ->
+                _uiState.update { it.copy(errorMessage = "BLE pairing challenge failed: ${err.message}") }
+                return@launch
+            }
+            if (!pairing.authenticated) {
+                _uiState.update { it.copy(errorMessage = "BLE pairing authentication rejected") }
+                return@launch
+            }
+            activeBleSessionKey = pairing.sessionKeyBytes
+            val pairResult = robotManager.pairRobot(
+                robotId = pairing.robotId,
+                displayName = device.name ?: pairing.robotId
+            )
+            pairResult.fold(
+                onSuccess = { session ->
+                    robotManager.updateConnectionAndTelemetry(
+                        robotId = session.robotId,
+                        connectionMode = RobotConnectionMode.BLE_BOOTSTRAP
+                    )
+                    _uiState.update {
+                        it.copy(
+                            selectedRobotId = session.robotId,
+                            displayName = session.displayName,
+                            statusMessage = "Paired ${session.displayName} over BLE (${info.firmwareVersion})"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(errorMessage = err.message) }
+                }
+            )
+        }
+    }
+
+    fun provisionWifiOverBle() {
+        val sessionKey = activeBleSessionKey
+        if (sessionKey == null) {
+            _uiState.update { it.copy(errorMessage = "Pair via BLE first to obtain an encrypted session key") }
+            return
+        }
+        val state = _uiState.value
+        val port = state.wsPort.toIntOrNull()
+        if (state.wifiSsid.isBlank() || port == null || port !in 1..65535) {
+            _uiState.update { it.copy(errorMessage = "Enter a valid Wi-Fi SSID and WebSocket port") }
+            return
+        }
+        viewModelScope.launch {
+            val payload = wifiProvisioningCoordinator.buildEncryptedProvisionPayload(
+                config = WifiProvisionConfig(
+                    ssid = state.wifiSsid.trim(),
+                    psk = state.wifiPsk,
+                    wsPort = port,
+                    useTls = state.useTls
+                ),
+                bleSessionKey32 = sessionKey
+            )
+            bleClient.sendWifiProvisioning(payload).fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(statusMessage = "Encrypted Wi-Fi credentials sent to ${state.selectedRobotId}")
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(errorMessage = "Wi-Fi provisioning failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun startWifiDiscovery() {
+        wifiScanJob?.cancel()
+        _uiState.update { it.copy(isDiscoveringWifi = true, discoveredWifiRobots = emptyList(), errorMessage = null) }
+        wifiScanJob = viewModelScope.launch {
+            wifiDiscoveryManager.discoverRobots()
+                .catch { err ->
+                    _uiState.update {
+                        it.copy(isDiscoveringWifi = false, errorMessage = "mDNS discovery failed: ${err.message}")
+                    }
+                }
+                .collect { wifiRobot ->
+                    _uiState.update { cur ->
+                        val next = cur.discoveredWifiRobots.filterNot {
+                            it.hostAddress == wifiRobot.hostAddress && it.port == wifiRobot.port
+                        } + wifiRobot
+                        cur.copy(discoveredWifiRobots = next)
+                    }
+                }
+        }
+    }
+
+    fun stopWifiDiscovery() {
+        wifiScanJob?.cancel()
+        wifiScanJob = null
+        _uiState.update { it.copy(isDiscoveringWifi = false) }
+    }
+
+    fun registerAndConnectWifiRobot(allowDevPlaintextWs: Boolean = false) {
+        val state = _uiState.value
+        val robotId = state.selectedRobotId.trim()
+        val port = state.wsPort.toIntOrNull()
+        if (robotId.isBlank() || state.wsHost.isBlank() || port == null || port !in 1..65535) {
+            _uiState.update { it.copy(errorMessage = "Provide robotId, host, and valid port") }
+            return
+        }
+
+        val scheme = if (state.useTls) "wss" else "ws"
+        val url = "$scheme://${state.wsHost.trim()}:$port"
+        val pairResult = robotManager.pairRobot(robotId, state.displayName)
+        if (pairResult.isFailure) {
+            _uiState.update { it.copy(errorMessage = pairResult.exceptionOrNull()?.message) }
+            return
+        }
+        val session = pairResult.getOrThrow()
+
+        runCatching {
+            webSocketClient.connect(
+                WebSocketEndpointConfig(
+                    url = url,
+                    robotId = session.robotId,
+                    sessionId = session.sessionId,
+                    clientId = "android-buddy-app",
+                    authToken = "session-${session.sessionId}",
+                    allowPlaintextWsForDev = allowDevPlaintextWs || !state.useTls
+                )
+            )
+        }.fold(
+            onSuccess = {
+                robotManager.updateConnectionAndTelemetry(
+                    robotId = session.robotId,
+                    connectionMode = RobotConnectionMode.WIFI_WEBSOCKET
+                )
+                robotManager.selectActiveRobot(session.robotId)
+                _uiState.update {
+                    it.copy(statusMessage = "Registered ${session.displayName} & connecting to $url")
+                }
+            },
+            onFailure = { err ->
+                _uiState.update { it.copy(errorMessage = err.message) }
+            }
+        )
+    }
+
+    override fun onCleared() {
+        bleScanJob?.cancel()
+        wifiScanJob?.cancel()
+        super.onCleared()
+    }
+}
