@@ -404,7 +404,7 @@ class AudioPipeline(
     }
 
     private companion object {
-        private const val MAX_UTTERANCE_BYTES = 16_000 * 2 * 15
+        private const val MAX_UTTERANCE_BYTES = 16_000 * 2 * 8
         private const val PRE_ROLL_LIMIT = 4
     }
 }

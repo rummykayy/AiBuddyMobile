@@ -33,6 +33,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -185,10 +186,14 @@ class AndroidSpeechToTextEngine @Inject constructor(
         val readPfd = pipe[0]
         val writePfd = pipe[1]
 
-        //Wait until recognizer is ready, stream 200ms leading silence + PCM + 1200ms trailing silence at 1x real-time (20ms/frame),
-        // and keep writePfd open until recognizer finishes so EOF never aborts decoding mid-phrase.
         val readySignal = CompletableDeferred<Unit>()
         val recognitionFinished = CompletableDeferred<Unit>()
+        val recognizerRef = AtomicReference<SpeechRecognizer?>(null)
+        val capturedPartial = AtomicReference("")
+        val bytesPerSecond = (format.sampleRateHz * format.channels * 2).coerceAtLeast(1)
+        val audioDurationMs = (pcm16Audio.size * 1000L) / bytesPerSecond
+        val totalTimeoutMs = maxOf(18_000L, audioDurationMs + 10_000L)
+
         val writerJob = ioScope.launch {
             runCatching {
                 withTimeoutOrNull(800L) { readySignal.await() }
@@ -198,7 +203,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         if (recognitionFinished.isCompleted) return@use
                         out.write(ByteArray(frameBytes))
                         out.flush()
-                        delay(20L)
+                        delay(12L)
                     }
                     var offset = 0
                     while (offset < pcm16Audio.size && !recognitionFinished.isCompleted) {
@@ -206,13 +211,18 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         out.write(pcm16Audio, offset, end - offset)
                         out.flush()
                         offset = end
-                        delay(20L)
+                        delay(12L)
                     }
-                    repeat(60) { // 1200ms trailing silence
+                    repeat(30) { // 600ms trailing silence
                         if (recognitionFinished.isCompleted) return@use
                         out.write(ByteArray(frameBytes))
                         out.flush()
-                        delay(20L)
+                        delay(12L)
+                    }
+                    if (!recognitionFinished.isCompleted) {
+                        withContext(Dispatchers.Main.immediate) {
+                            runCatching { recognizerRef.get()?.stopListening() }
+                        }
                     }
                     withTimeoutOrNull(4_000L) { recognitionFinished.await() }
                 }
@@ -221,16 +231,15 @@ class AndroidSpeechToTextEngine @Inject constructor(
             }
         }
 
-        var recognizer: SpeechRecognizer? = null
         return try {
-            val result = withTimeoutOrNull(15_000L) {
+            val result = withTimeoutOrNull(totalTimeoutMs) {
                 withContext(Dispatchers.Main.immediate) {
                     val created = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
                     } else {
                         SpeechRecognizer.createSpeechRecognizer(context)
                     }
-                    recognizer = created
+                    recognizerRef.set(created)
 
                     suspendCancellableCoroutine<Result<String>> { cont ->
                         val engineTag = if (useOnDevice) "onDevice" else "platform"
@@ -263,6 +272,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
                                     .orEmpty()
                                 if (partial.isNotBlank()) {
                                     lastPartial = partial
+                                    capturedPartial.set(partial)
                                     BuddyTraceBus.record(
                                         category = TraceCategory.STT,
                                         title = "STT Partial ($engineTag)",
@@ -347,12 +357,23 @@ class AndroidSpeechToTextEngine @Inject constructor(
                     }
                 }
             }
-            result ?: Result.failure(IllegalStateException("Speech recognition timed out"))
+            val recovered = capturedPartial.get().trim()
+            result ?: if (recovered.isNotBlank()) {
+                BuddyTraceBus.record(
+                    category = TraceCategory.STT,
+                    title = "STT Recovered Partial",
+                    detail = "\"$recovered\"",
+                    level = TraceLevel.INFO
+                )
+                Result.success(recovered)
+            } else {
+                Result.failure(IllegalStateException("Speech recognition timed out"))
+            }
         } finally {
             if (!recognitionFinished.isCompleted) recognitionFinished.complete(Unit)
             writerJob.cancel()
             withContext(NonCancellable + Dispatchers.Main.immediate) {
-                runCatching { recognizer?.destroy() }
+                runCatching { recognizerRef.getAndSet(null)?.destroy() }
                 runCatching { readPfd.close() }
                 runCatching { writePfd.close() }
             }

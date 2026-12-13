@@ -23,9 +23,9 @@ abstract class AudioDiModule {
         @Provides
         @Singleton
         fun provideVoiceActivityDetector(): VoiceActivityDetector = EnergyFrameVadDetector(
-            speechRmsThreshold = 350.0,
+            speechRmsThreshold = 550.0,
             startTriggerFrames = 2,
-            hangoverSilenceFrames = 22,
+            hangoverSilenceFrames = 16,
             adaptiveNoiseFloor = true
         )
     }
