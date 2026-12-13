@@ -57,18 +57,18 @@ class EnergyFrameVadDetector(
                 return VadDecision(VadEventType.SILENCE, rms, speechActive = false)
             }
             if (!noiseFloorSeeded) {
-                noiseFloorRms = rms.coerceIn(150.0, 2500.0)
+                noiseFloorRms = rms.coerceIn(150.0, 1200.0)
                 noiseFloorSeeded = true
             }
         }
 
         val startThreshold = if (adaptiveNoiseFloor) {
-            maxOf(speechRmsThreshold, noiseFloorRms * 2.1 + 350.0)
+            maxOf(speechRmsThreshold, noiseFloorRms * 1.55 + 250.0)
         } else {
             speechRmsThreshold
         }
         val keepThreshold = if (adaptiveNoiseFloor) {
-            maxOf(speechRmsThreshold * 0.85, noiseFloorRms * 1.45 + 180.0)
+            maxOf(speechRmsThreshold * 0.85, noiseFloorRms * 1.25 + 150.0)
         } else {
             speechRmsThreshold
         }
@@ -85,8 +85,8 @@ class EnergyFrameVadDetector(
                 }
             } else {
                 consecutiveSpeechFrames = 0
-                if (adaptiveNoiseFloor && rms > 1.0) {
-                    noiseFloorRms = (noiseFloorRms * 0.94 + rms * 0.06).coerceIn(150.0, 3500.0)
+                if (adaptiveNoiseFloor && rms > 1.0 && rms < noiseFloorRms * 1.45) {
+                    noiseFloorRms = (noiseFloorRms * 0.94 + rms * 0.06).coerceIn(150.0, 1200.0)
                 }
             }
             return VadDecision(VadEventType.SILENCE, rms, speechActive = false)

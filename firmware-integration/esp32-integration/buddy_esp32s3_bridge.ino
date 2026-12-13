@@ -73,6 +73,9 @@ uint16_t buddyWsPort = 8765;
 bool phoneSessionActive = false;
 uint8_t activePhoneClientNum = 0;
 uint8_t micTargetClientNum = 0;
+bool adminMicStreaming = false;
+uint8_t adminMicClientNum = 0;
+uint32_t adminMicStreamIdHash = 0;
 String activeSessionId = "unknown";
 bool robotMicStreaming = false;
 uint32_t micFrameSeq = 0;
@@ -166,7 +169,7 @@ static uint32_t hashStreamId(const char *s) {
 
 // Send 16 kHz mono PCM16 microphone audio to Android with the 16-byte "BD" v1 BinaryAudioFrame header.
 bool sendBuddyMicPcm16(const uint8_t *pcm, size_t len, bool isLastFrame) {
-    if (!robotMicStreaming) return false;
+    if (!robotMicStreaming && !adminMicStreaming) return false;
     if (len > 0 && pcm == nullptr) return false;
 
     const size_t totalLen = 16 + len;
@@ -183,11 +186,6 @@ bool sendBuddyMicPcm16(const uint8_t *pcm, size_t len, bool isLastFrame) {
     frame[2] = 1;    // version = 1
     frame[3] = isLastFrame ? 0x01 : 0x00;
 
-    frame[4] = (uint8_t)((micStreamIdHash >> 24) & 0xFF);
-    frame[5] = (uint8_t)((micStreamIdHash >> 16) & 0xFF);
-    frame[6] = (uint8_t)((micStreamIdHash >> 8) & 0xFF);
-    frame[7] = (uint8_t)(micStreamIdHash & 0xFF);
-
     frame[8]  = (uint8_t)((seq >> 24) & 0xFF);
     frame[9]  = (uint8_t)((seq >> 16) & 0xFF);
     frame[10] = (uint8_t)((seq >> 8) & 0xFF);
@@ -202,12 +200,23 @@ bool sendBuddyMicPcm16(const uint8_t *pcm, size_t len, bool isLastFrame) {
         memcpy(frame + 16, pcm, len);
     }
 
-    bool ok = buddyWs.sendBIN(micTargetClientNum, frame, totalLen);
+    bool ok = false;
+    if (robotMicStreaming) {
+        frame[4] = (uint8_t)((micStreamIdHash >> 24) & 0xFF);
+        frame[5] = (uint8_t)((micStreamIdHash >> 16) & 0xFF);
+        frame[6] = (uint8_t)((micStreamIdHash >> 8) & 0xFF);
+        frame[7] = (uint8_t)(micStreamIdHash & 0xFF);
+        ok |= buddyWs.sendBIN(micTargetClientNum, frame, totalLen);
+    }
+    if (adminMicStreaming) {
+        frame[4] = (uint8_t)((adminMicStreamIdHash >> 24) & 0xFF);
+        frame[5] = (uint8_t)((adminMicStreamIdHash >> 16) & 0xFF);
+        frame[6] = (uint8_t)((adminMicStreamIdHash >> 8) & 0xFF);
+        frame[7] = (uint8_t)(adminMicStreamIdHash & 0xFF);
+        ok |= buddyWs.sendBIN(adminMicClientNum, frame, totalLen);
+    }
     if (frame != stackBuf) {
         free(frame);
-    }
-    if (isLastFrame) {
-        robotMicStreaming = false;
     }
     return ok;
 }
@@ -222,6 +231,9 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
             Serial.printf("[BuddyBridge] WebSocket client #%u connected\n", num);
             break;
         case WStype_DISCONNECTED:
+            if (adminMicStreaming && num == adminMicClientNum) {
+                adminMicStreaming = false;
+            }
             if (robotMicStreaming && num == micTargetClientNum) {
                 robotMicStreaming = false;
             }
@@ -305,11 +317,17 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
                 int sampleRateHz = env["payload"]["sample_rate_hz"] | 16000;
                 int channels = env["payload"]["channels"] | 1;
                 if (strcmp(direction, "robot_to_phone") == 0) {
-                    micTargetClientNum = num;
-                    micStreamIdHash = hashStreamId(streamId);
-                    micFrameSeq = 0;
-                    micStreamStartMs = millis();
-                    robotMicStreaming = true;
+                    if (strncmp(streamId, "admin-mic-", 10) == 0) {
+                        adminMicClientNum = num;
+                        adminMicStreamIdHash = hashStreamId(streamId);
+                        adminMicStreaming = true;
+                    } else {
+                        micTargetClientNum = num;
+                        micStreamIdHash = hashStreamId(streamId);
+                        micFrameSeq = 0;
+                        micStreamStartMs = millis();
+                        robotMicStreaming = true;
+                    }
                 } else if (strcmp(direction, "phone_to_robot") == 0) {
                     speakerStreamActive = true;
                     lastSpeakerAudioMs = millis();
@@ -328,7 +346,9 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
                     speakerRxBytes = 0;
                 }
                 speakerStreamActive = false;
-                if (robotMicStreaming && (strlen(streamId) == 0 || hashStreamId(streamId) == micStreamIdHash)) {
+                if (adminMicStreaming && strncmp(streamId, "admin-mic-", 10) == 0) {
+                    adminMicStreaming = false;
+                } else if (robotMicStreaming && (strlen(streamId) == 0 || hashStreamId(streamId) == micStreamIdHash)) {
                     sendBuddyMicPcm16(nullptr, 0, true);
                     robotMicStreaming = false;
                 }
@@ -669,7 +689,7 @@ static void setupBuddyStandaloneI2s() {
 }
 
 static void pumpBuddyMicFrame() {
-    if (!buddyRxChan || !robotMicStreaming) return;
+    if (!buddyRxChan || (!robotMicStreaming && !adminMicStreaming)) return;
     // Suppress mic uplink while robot speaker is playing (prevents acoustic echo)
     if (speakerStreamActive || (millis() - lastSpeakerAudioMs < 350UL)) return;
 
