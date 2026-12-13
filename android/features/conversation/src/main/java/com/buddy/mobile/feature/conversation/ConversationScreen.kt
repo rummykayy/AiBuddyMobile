@@ -10,16 +10,20 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,14 +31,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -44,6 +52,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -56,15 +65,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -132,6 +146,9 @@ fun ConversationScreen(
     val latestOnPartialTranscript by rememberUpdatedState(onPartialTranscript)
     val latestOnVoiceTranscript by rememberUpdatedState(onVoiceTranscript)
     val latestOnMicError by rememberUpdatedState(onMicError)
+
+    var showControls by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     val speechRecognizer = remember(context) {
         runCatching {
@@ -234,429 +251,573 @@ fun ConversationScreen(
             latestOnMicError("Microphone permission denied")
         }
     }
-    Column(
+
+    LaunchedEffect(state.turns.size) {
+        if (state.turns.isNotEmpty()) {
+            val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            listState.animateScrollToItem(lastIdx)
+        }
+    }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .imePadding()
     ) {
-        // Header Hero Bar
-        OutlinedCard(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        val compactScreen = maxWidth < 400.dp
+        val bubbleMaxWidth = (maxWidth * 0.85f).coerceAtMost(520.dp)
+        val horizontalPad = if (compactScreen) 12.dp else 16.dp
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Compact sticky top bar (never hogs vertical space)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Conversation & Voice", style = MaterialTheme.typography.titleMedium)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val audioColor = when (state.audioState) {
-                            AudioPipelineState.SPEAKING -> MaterialTheme.colorScheme.secondary
-                            AudioPipelineState.LISTENING,
-                            AudioPipelineState.TRANSCRIBING -> MaterialTheme.colorScheme.tertiary
-                            AudioPipelineState.BARGE_IN_INTERRUPTED -> MaterialTheme.colorScheme.error
-                            AudioPipelineState.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        ModeBadge(
-                            label = state.audioState.name,
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = audioColor
-                        )
-                        ModeBadge(
-                            label = state.activeRobot?.displayName ?: "No Robot",
-                            containerColor = if (state.activeRobot != null) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            contentColor = if (state.activeRobot != null) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                        if (state.activeRobot != null) {
-                            ModeBadge(
-                                label = if (state.isWebSocketConnected) "WS: Online" else "WS: Offline",
-                                containerColor = if (state.isWebSocketConnected) {
-                                    MaterialTheme.colorScheme.tertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                contentColor = if (state.isWebSocketConnected) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = state.activeRobot?.displayName ?: "Buddy Talk",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                val audioColor = when (state.audioState) {
+                                    AudioPipelineState.SPEAKING -> MaterialTheme.colorScheme.secondary
+                                    AudioPipelineState.LISTENING,
+                                    AudioPipelineState.TRANSCRIBING -> MaterialTheme.colorScheme.tertiary
+                                    AudioPipelineState.BARGE_IN_INTERRUPTED -> MaterialTheme.colorScheme.error
+                                    AudioPipelineState.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
+                                ModeBadge(
+                                    label = state.audioState.name,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = audioColor
+                                )
+                                ModeBadge(
+                                    label = if (state.isWebSocketConnected) "Robot Online" else "Phone / Offline",
+                                    containerColor = if (state.isWebSocketConnected) {
+                                        MaterialTheme.colorScheme.tertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    contentColor = if (state.isWebSocketConnected) {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showControls = !showControls },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (showControls) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                )
+                            ) {
+                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (compactScreen) "Audio" else "Controls")
+                                Icon(
+                                    if (showControls) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onBargeIn,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
+                            ) {
+                                Icon(Icons.Default.VolumeOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                if (!compactScreen) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Mute")
+                                }
+                            }
+                            Button(
+                                onClick = onEmergencyStop,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                )
+                            ) {
+                                Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("STOP")
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Entire middle feed scrolls cleanly (controls, quick commands, banners, and chat turns)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (state.robots.size > 1) {
+                    item(key = "robot_selector") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.robots, key = { it.robotId }) { robot ->
+                                val selected = robot.robotId == state.activeRobot?.robotId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectRobot(robot.robotId) },
+                                    label = { Text(robot.displayName) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Always-visible 1-line audio summary + quick toggle
+                item(key = "audio_summary_strip") {
+                    Surface(
+                        onClick = { showControls = !showControls },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val micLabel = if (state.audioSource == AudioSource.ROBOT_MIC_WIFI) "Robot Mic" else "Phone Mic"
+                            val spkLabel = if (state.audioSink == AudioSink.ROBOT_SPEAKER_WIFI) "Robot Speaker" else "Phone Speaker"
+                            Text(
+                                text = "$micLabel  ->  $spkLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (showControls) "Hide" else "Change",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = onBargeIn,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
-                    ) {
-                        Icon(Icons.Default.VolumeOff, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Barge-In")
-                    }
-                    Button(
-                        onClick = onEmergencyStop,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        )
-                    ) {
-                        Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("STOP")
-                    }
-                }
-            }
-        }
 
-        if (state.robots.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.robots, key = { it.robotId }) { robot ->
-                    val selected = robot.robotId == state.activeRobot?.robotId
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectRobot(robot.robotId) },
-                        label = { Text(robot.displayName) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    )
-                }
-            }
-        }
-
-        // Explicit Audio Source & Sink routing controls
-        OutlinedCard(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "Explicit Audio Routing",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val chipColors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.tertiary
-                    )
-                    FilterChip(
-                        selected = state.audioSource == AudioSource.ROBOT_MIC_WIFI,
-                        onClick = { onSelectSource(AudioSource.ROBOT_MIC_WIFI) },
-                        leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        label = { Text("Robot Mic (Wi-Fi)") },
-                        colors = chipColors
-                    )
-                    FilterChip(
-                        selected = state.audioSource == AudioSource.PHONE_MIC,
-                        onClick = { onSelectSource(AudioSource.PHONE_MIC) },
-                        leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        label = { Text("Phone Mic") },
-                        colors = chipColors
-                    )
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val sinkChipColors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-                    )
-                    FilterChip(
-                        selected = state.audioSink == AudioSink.ROBOT_SPEAKER_WIFI,
-                        onClick = { onSelectSink(AudioSink.ROBOT_SPEAKER_WIFI) },
-                        leadingIcon = { Icon(Icons.Default.Speaker, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        label = { Text("Robot Speaker (Wi-Fi)") },
-                        colors = sinkChipColors
-                    )
-                    FilterChip(
-                        selected = state.audioSink == AudioSink.PHONE_SPEAKER,
-                        onClick = { onSelectSink(AudioSink.PHONE_SPEAKER) },
-                        leadingIcon = { Icon(Icons.Default.Speaker, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        label = { Text("Phone Speaker") },
-                        colors = sinkChipColors
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Prefer Gemini Live (Cloud)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.preferCloud) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = onClearContext) { Text("Clear Context") }
-                        Switch(checked = state.preferCloud, onCheckedChange = onTogglePreferCloud)
-                    }
-                }
-            }
-        }
-
-        state.lastEventBanner?.let { banner ->
-            val isSafety = banner.contains("SAFETY", ignoreCase = true) || banner.contains("error", ignoreCase = true)
-            val isCloud = banner.contains("GEMINI", ignoreCase = true)
-            val isOffline = banner.contains("ESP32", ignoreCase = true)
-            val bg = when {
-                isSafety -> MaterialTheme.colorScheme.errorContainer
-                isCloud -> MaterialTheme.colorScheme.secondaryContainer
-                isOffline -> AmberContainer
-                else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-            }
-            val fg = when {
-                isSafety -> MaterialTheme.colorScheme.onErrorContainer
-                isCloud -> MaterialTheme.colorScheme.onSecondaryContainer
-                isOffline -> AmberOnContainer
-                else -> MaterialTheme.colorScheme.onPrimaryContainer
-            }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = bg,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = banner,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = fg,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
-
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("forward", "turn left", "turn right", "nod").forEach { cmd ->
-                AssistChip(
-                    onClick = { onQuickCommand(cmd) },
-                    label = { Text(cmd) },
-                    colors = AssistChipDefaults.assistChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        labelColor = MaterialTheme.colorScheme.primary
-                    )
-                )
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (state.turns.isEmpty()) {
-                item {
-                    OutlinedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.outlinedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Text(
-                            "No messages yet for ${state.activeRobot?.displayName ?: "selected robot"}. Context is strictly isolated per robot.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                }
-            } else {
-                items(state.turns, key = { it.id }) { turn ->
-                    val isUser = turn.role == TurnRole.USER
-                    val (bubbleBg, bubbleBorder, badgeBg, badgeFg, modeLabel) = when {
-                        isUser -> BubbleColors(
-                            bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                            border = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                            badgeBg = MaterialTheme.colorScheme.primary,
-                            badgeFg = MaterialTheme.colorScheme.onPrimary,
-                            label = "You -> ${turn.robotId}"
-                        )
-                        turn.executionMode == AiExecutionMode.CLOUD_GEMINI_LIVE -> BubbleColors(
-                            bg = MaterialTheme.colorScheme.surface,
-                            border = MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f),
-                            badgeBg = MaterialTheme.colorScheme.secondaryContainer,
-                            badgeFg = MaterialTheme.colorScheme.onSecondaryContainer,
-                            label = "${turn.robotId} • Gemini Live"
-                        )
-                        turn.executionMode == AiExecutionMode.ESP32_OFFLINE_FALLBACK -> BubbleColors(
-                            bg = MaterialTheme.colorScheme.surface,
-                            border = AmberBorder.copy(alpha = 0.75f),
-                            badgeBg = AmberContainer,
-                            badgeFg = AmberOnContainer,
-                            label = "${turn.robotId} • ESP32 Offline"
-                        )
-                        else -> BubbleColors(
-                            bg = MaterialTheme.colorScheme.surface,
-                            border = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                            badgeBg = MaterialTheme.colorScheme.primaryContainer,
-                            badgeFg = MaterialTheme.colorScheme.onPrimaryContainer,
-                            label = "${turn.robotId} • Local Qwen"
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(
-                                topStart = 16.dp,
-                                topEnd = 16.dp,
-                                bottomStart = if (isUser) 16.dp else 4.dp,
-                                bottomEnd = if (isUser) 4.dp else 16.dp
-                            ),
-                            color = bubbleBg,
-                            border = BorderStroke(1.dp, bubbleBorder),
-                            modifier = Modifier.widthIn(max = 320.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                if (showControls) {
+                    item(key = "audio_controls_card") {
+                        AnimatedVisibility(visible = showControls) {
+                            OutlinedCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                             ) {
-                                ModeBadge(
-                                    label = modeLabel,
-                                    containerColor = badgeBg,
-                                    contentColor = badgeFg
-                                )
-                                Text(
-                                    text = turn.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        "Microphone Input",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        val chipColors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            selectedLeadingIconColor = MaterialTheme.colorScheme.tertiary
+                                        )
+                                        FilterChip(
+                                            selected = state.audioSource == AudioSource.ROBOT_MIC_WIFI,
+                                            onClick = { onSelectSource(AudioSource.ROBOT_MIC_WIFI) },
+                                            leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                            label = { Text("Robot Mic (Wi-Fi)") },
+                                            colors = chipColors
+                                        )
+                                        FilterChip(
+                                            selected = state.audioSource == AudioSource.PHONE_MIC,
+                                            onClick = { onSelectSource(AudioSource.PHONE_MIC) },
+                                            leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                            label = { Text("Phone Mic") },
+                                            colors = chipColors
+                                        )
+                                    }
+                                    Text(
+                                        "Speaker Output",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        val sinkChipColors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                                        )
+                                        FilterChip(
+                                            selected = state.audioSink == AudioSink.ROBOT_SPEAKER_WIFI,
+                                            onClick = { onSelectSink(AudioSink.ROBOT_SPEAKER_WIFI) },
+                                            leadingIcon = { Icon(Icons.Default.Speaker, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                            label = { Text("Robot Speaker (Wi-Fi)") },
+                                            colors = sinkChipColors
+                                        )
+                                        FilterChip(
+                                            selected = state.audioSink == AudioSink.PHONE_SPEAKER,
+                                            onClick = { onSelectSink(AudioSink.PHONE_SPEAKER) },
+                                            leadingIcon = { Icon(Icons.Default.Speaker, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                            label = { Text("Phone Speaker") },
+                                            colors = sinkChipColors
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "Prefer Gemini Live (Cloud)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (state.preferCloud) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TextButton(onClick = onClearContext) { Text("Clear Chat") }
+                                            Switch(checked = state.preferCloud, onCheckedChange = onTogglePreferCloud)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                state.lastEventBanner?.let { banner ->
+                    item(key = "event_banner") {
+                        val isSafety = banner.contains("SAFETY", ignoreCase = true) ||
+                            banner.contains("error", ignoreCase = true) ||
+                            banner.contains("failed", ignoreCase = true)
+                        val isCloud = banner.contains("GEMINI", ignoreCase = true)
+                        val isOffline = banner.contains("ESP32", ignoreCase = true)
+                        val bg = when {
+                            isSafety -> MaterialTheme.colorScheme.errorContainer
+                            isCloud -> MaterialTheme.colorScheme.secondaryContainer
+                            isOffline -> AmberContainer
+                            else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        }
+                        val fg = when {
+                            isSafety -> MaterialTheme.colorScheme.onErrorContainer
+                            isCloud -> MaterialTheme.colorScheme.onSecondaryContainer
+                            isOffline -> AmberOnContainer
+                            else -> MaterialTheme.colorScheme.onPrimaryContainer
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = bg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = banner,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = fg,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (state.isWebSocketConnected) {
+                    item(key = "quick_commands") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf("forward", "turn left", "turn right", "nod", "shake head")) { cmd ->
+                                AssistChip(
+                                    onClick = { onQuickCommand(cmd) },
+                                    label = { Text(cmd) },
+                                    colors = AssistChipDefaults.assistChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        labelColor = MaterialTheme.colorScheme.primary
+                                    )
                                 )
                             }
                         }
                     }
                 }
-            }
-        }
 
-        if (state.isMicListening || !state.partialTranscript.isNullOrBlank()) {
-            val isRobotMicActive =
-                state.audioSource == AudioSource.ROBOT_MIC_WIFI && state.isWebSocketConnected
-            val listeningText = when {
-                !state.partialTranscript.isNullOrBlank() -> "Listening: \"${state.partialTranscript}\""
-                isRobotMicActive -> "Listening via Robot Mic (Wi-Fi) — tap mic to stop"
-                else -> "Listening via Phone Mic — speak now..."
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = listeningText,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.weight(1f)
-                    )
+                if (state.turns.isEmpty()) {
+                    item(key = "empty_state") {
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.outlinedCardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (state.isWebSocketConnected) {
+                                        "Connected to ${state.activeRobot?.displayName ?: "ESP32-S3-Mini"}"
+                                    } else {
+                                        "Ready to Talk"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (state.isWebSocketConnected) {
+                                        "Tap the microphone button below to speak via ${if (state.audioSource == AudioSource.ROBOT_MIC_WIFI) "Robot Mic" else "Phone Mic"}, or type a message."
+                                    } else {
+                                        "Tap the microphone button below to talk using your phone mic, type a message, or pair your ESP32-S3-Mini in the Pairing tab."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(state.turns, key = { it.id }) { turn ->
+                        val isUser = turn.role == TurnRole.USER
+                        val (bubbleBg, bubbleBorder, badgeBg, badgeFg, modeLabel) = when {
+                            isUser -> BubbleColors(
+                                bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                border = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                badgeBg = MaterialTheme.colorScheme.primary,
+                                badgeFg = MaterialTheme.colorScheme.onPrimary,
+                                label = "You -> ${turn.robotId}"
+                            )
+                            turn.executionMode == AiExecutionMode.CLOUD_GEMINI_LIVE -> BubbleColors(
+                                bg = MaterialTheme.colorScheme.surface,
+                                border = MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f),
+                                badgeBg = MaterialTheme.colorScheme.secondaryContainer,
+                                badgeFg = MaterialTheme.colorScheme.onSecondaryContainer,
+                                label = "${turn.robotId} • Gemini Live"
+                            )
+                            turn.executionMode == AiExecutionMode.ESP32_OFFLINE_FALLBACK -> BubbleColors(
+                                bg = MaterialTheme.colorScheme.surface,
+                                border = AmberBorder.copy(alpha = 0.75f),
+                                badgeBg = AmberContainer,
+                                badgeFg = AmberOnContainer,
+                                label = "${turn.robotId} • ESP32 Offline"
+                            )
+                            else -> BubbleColors(
+                                bg = MaterialTheme.colorScheme.surface,
+                                border = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                badgeBg = MaterialTheme.colorScheme.primaryContainer,
+                                badgeFg = MaterialTheme.colorScheme.onPrimaryContainer,
+                                label = "${turn.robotId} • Local Qwen"
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(
+                                    topStart = 16.dp,
+                                    topEnd = 16.dp,
+                                    bottomStart = if (isUser) 16.dp else 4.dp,
+                                    bottomEnd = if (isUser) 4.dp else 16.dp
+                                ),
+                                color = bubbleBg,
+                                border = BorderStroke(1.dp, bubbleBorder),
+                                modifier = Modifier.widthIn(max = bubbleMaxWidth)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ModeBadge(
+                                        label = modeLabel,
+                                        containerColor = badgeBg,
+                                        contentColor = badgeFg
+                                    )
+                                    Text(
+                                        text = turn.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        }
 
-        val useRobotMic = state.audioSource == AudioSource.ROBOT_MIC_WIFI && state.isWebSocketConnected
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilledIconButton(
-                onClick = {
-                    if (useRobotMic) {
-                        onToggleRobotMic()
-                    } else if (state.isMicListening) {
-                        runCatching { speechRecognizer?.stopListening() }
-                        onMicListeningChanged(false)
-                    } else if (
-                        ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
+            // Sticky bottom composer + live mic banner
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (state.isMicListening || !state.partialTranscript.isNullOrBlank()) {
+                        val isRobotMicActive =
+                            state.audioSource == AudioSource.ROBOT_MIC_WIFI && state.isWebSocketConnected
+                        val listeningText = when {
+                            !state.partialTranscript.isNullOrBlank() -> "Listening: \"${state.partialTranscript}\""
+                            isRobotMicActive -> "Listening via Robot Mic (Wi-Fi) — tap mic to stop"
+                            else -> "Listening via Phone Mic — speak now..."
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = listeningText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    val useRobotMic = state.audioSource == AudioSource.ROBOT_MIC_WIFI && state.isWebSocketConnected
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        startPhoneSpeechRecognition()
-                    } else {
-                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        FilledIconButton(
+                            onClick = {
+                                if (useRobotMic) {
+                                    onToggleRobotMic()
+                                } else if (state.isMicListening) {
+                                    runCatching { speechRecognizer?.stopListening() }
+                                    onMicListeningChanged(false)
+                                } else if (
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    startPhoneSpeechRecognition()
+                                } else {
+                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            enabled = !state.isRouting,
+                            modifier = Modifier.size(48.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = if (state.isMicListening) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.tertiary
+                                },
+                                contentColor = if (state.isMicListening) {
+                                    MaterialTheme.colorScheme.onError
+                                } else {
+                                    MaterialTheme.colorScheme.onTertiary
+                                }
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (state.isMicListening) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (state.isMicListening) {
+                                    "Stop listening"
+                                } else if (useRobotMic) {
+                                    "Speak via Robot Mic"
+                                } else {
+                                    "Speak via Phone Mic"
+                                }
+                            )
+                        }
+                        OutlinedTextField(
+                            value = state.draftMessage,
+                            onValueChange = onDraftChange,
+                            placeholder = {
+                                Text(
+                                    text = if (compactScreen) "Ask Buddy..." else "Ask Buddy or type 'stop'...",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                            maxLines = 3,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        FilledIconButton(
+                            onClick = onSend,
+                            enabled = !state.isRouting && state.draftMessage.isNotBlank(),
+                            modifier = Modifier.size(48.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = "Send")
+                        }
                     }
-                },
-                enabled = !state.isRouting,
-                modifier = Modifier.size(48.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = if (state.isMicListening) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.tertiary
-                    },
-                    contentColor = if (state.isMicListening) {
-                        MaterialTheme.colorScheme.onError
-                    } else {
-                        MaterialTheme.colorScheme.onTertiary
-                    }
-                )
-            ) {
-                Icon(
-                    imageVector = if (state.isMicListening) Icons.Default.Stop else Icons.Default.Mic,
-                    contentDescription = if (state.isMicListening) {
-                        "Stop listening"
-                    } else if (useRobotMic) {
-                        "Speak via Robot Mic"
-                    } else {
-                        "Speak via Phone Mic"
-                    }
-                )
-            }
-            OutlinedTextField(
-                value = state.draftMessage,
-                onValueChange = onDraftChange,
-                placeholder = { Text("Ask Buddy or type 'stop' / 'turn left'...") },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp)
-            )
-            FilledIconButton(
-                onClick = onSend,
-                enabled = !state.isRouting,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
-            ) {
-                Icon(Icons.Default.Send, contentDescription = "Send")
+                }
             }
         }
     }
@@ -685,6 +846,8 @@ private fun ModeBadge(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }

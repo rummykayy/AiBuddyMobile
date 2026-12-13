@@ -6,13 +6,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,7 +36,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -144,7 +149,14 @@ fun BuddyAppShell(
                                     icon = {
                                         dest.icon?.let { Icon(it, contentDescription = dest.label) }
                                     },
-                                    label = { Text(dest.label) }
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -156,6 +168,7 @@ fun BuddyAppShell(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
             ) {
                 if (useRail && !isSecondaryScreen) {
                     NavigationRail(
@@ -184,54 +197,72 @@ fun BuddyAppShell(
                                 icon = {
                                     dest.icon?.let { Icon(it, contentDescription = dest.label) }
                                 },
-                                label = { Text(dest.label) }
+                                label = {
+                                    Text(
+                                        text = dest.label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             )
                         }
                     }
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = BuddyDestination.DASHBOARD.route,
-                    modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
                 ) {
-                    composable(BuddyDestination.DASHBOARD.route) {
-                        DashboardRoute(
-                            onOpenPairing = { navigateTopLevel(BuddyDestination.PAIRING) },
-                            onOpenConversation = { navigateTopLevel(BuddyDestination.CONVERSATION) },
-                            onOpenModels = { navigateTopLevel(BuddyDestination.MODELS) },
-                            onOpenMemory = { navController.navigate(BuddyDestination.MEMORY.route) },
-                            onOpenSubscription = { navController.navigate(BuddyDestination.SUBSCRIPTION.route) },
-                            onOpenOnboarding = { navController.navigate(BuddyDestination.ONBOARDING.route) }
-                        )
-                    }
-                    composable(BuddyDestination.PAIRING.route) {
-                        PairingRoute()
-                    }
-                    composable(BuddyDestination.CONVERSATION.route) {
-                        ConversationRoute()
-                    }
-                    composable(BuddyDestination.MODELS.route) {
-                        ModelsRoute()
-                    }
-                    composable(BuddyDestination.SETTINGS.route) {
-                        SettingsRoute(
-                            onOpenOnboarding = { navController.navigate(BuddyDestination.ONBOARDING.route) },
-                            onOpenMemory = { navController.navigate(BuddyDestination.MEMORY.route) },
-                            onOpenSubscription = { navController.navigate(BuddyDestination.SUBSCRIPTION.route) }
-                        )
-                    }
-                    composable(BuddyDestination.MEMORY.route) {
-                        MemoryRoute()
-                    }
-                    composable(BuddyDestination.ONBOARDING.route) {
-                        OnboardingRoute(
-                            onFinished = { navController.popBackStack() }
-                        )
-                    }
-                    composable(BuddyDestination.SUBSCRIPTION.route) {
-                        SubscriptionRoute()
+                    NavHost(
+                        navController = navController,
+                        startDestination = BuddyDestination.DASHBOARD.route,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 880.dp)
+                    ) {
+                        composable(BuddyDestination.DASHBOARD.route) {
+                            DashboardRoute(
+                                onOpenPairing = { navigateTopLevel(BuddyDestination.PAIRING) },
+                                onOpenConversation = { navigateTopLevel(BuddyDestination.CONVERSATION) },
+                                onOpenModels = { navigateTopLevel(BuddyDestination.MODELS) },
+                                onOpenMemory = { navController.navigate(BuddyDestination.MEMORY.route) },
+                                onOpenSubscription = { navController.navigate(BuddyDestination.SUBSCRIPTION.route) },
+                                onOpenOnboarding = { navController.navigate(BuddyDestination.ONBOARDING.route) }
+                            )
+                        }
+                        composable(BuddyDestination.PAIRING.route) {
+                            PairingRoute(
+                                onOpenConversation = { navigateTopLevel(BuddyDestination.CONVERSATION) }
+                            )
+                        }
+                        composable(BuddyDestination.CONVERSATION.route) {
+                            ConversationRoute()
+                        }
+                        composable(BuddyDestination.MODELS.route) {
+                            ModelsRoute()
+                        }
+                        composable(BuddyDestination.SETTINGS.route) {
+                            SettingsRoute(
+                                onOpenOnboarding = { navController.navigate(BuddyDestination.ONBOARDING.route) },
+                                onOpenMemory = { navController.navigate(BuddyDestination.MEMORY.route) },
+                                onOpenSubscription = { navController.navigate(BuddyDestination.SUBSCRIPTION.route) }
+                            )
+                        }
+                        composable(BuddyDestination.MEMORY.route) {
+                            MemoryRoute()
+                        }
+                        composable(BuddyDestination.ONBOARDING.route) {
+                            OnboardingRoute(
+                                onFinished = { navController.popBackStack() }
+                            )
+                        }
+                        composable(BuddyDestination.SUBSCRIPTION.route) {
+                            SubscriptionRoute()
+                        }
                     }
                 }
             }

@@ -14,8 +14,8 @@ enum class BuddyDestination(
     val icon: ImageVector? = null,
     val showInTopLevelNav: Boolean = true
 ) {
-    DASHBOARD("dashboard", "Dashboard", Icons.Default.Dashboard, true),
-    PAIRING("pairing", "Pairing", Icons.Default.Bluetooth, true),
+    DASHBOARD("dashboard", "Home", Icons.Default.Dashboard, true),
+    PAIRING("pairing", "Pair", Icons.Default.Bluetooth, true),
     CONVERSATION("conversation", "Talk", Icons.Default.Chat, true),
     MODELS("models", "Models", Icons.Default.Memory, true),
     SETTINGS("settings", "Settings", Icons.Default.Settings, true),

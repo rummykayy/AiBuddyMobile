@@ -2,13 +2,18 @@ package com.buddy.mobile.feature.pairing
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,6 +22,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material3.Button
@@ -34,20 +43,24 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.buddy.mobile.connectivity.ble.BleConnectionState
 import com.buddy.mobile.connectivity.ble.BlePermissionHelper
 import com.buddy.mobile.connectivity.ble.DiscoveredRobot
+import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
 
 @Composable
 fun PairingRoute(
+    onOpenConversation: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: PairingViewModel = hiltViewModel()
 ) {
@@ -65,14 +78,18 @@ fun PairingRoute(
         onToggleWifiDiscovery = {
             if (state.isDiscoveringWifi) viewModel.stopWifiDiscovery() else viewModel.startWifiDiscovery()
         },
-        onSelectWifiHost = { host, port ->
-            viewModel.updateField(wsHost = host, wsPort = port.toString())
+        onSelectWifiHost = { host, port, name ->
+            val guessedId = name.takeIf { it.startsWith("buddy-", ignoreCase = true) }
+            viewModel.updateField(robotId = guessedId, wsHost = host, wsPort = port.toString())
         },
         onConnectWifiRobot = { viewModel.registerAndConnectWifiRobot(allowDevPlaintextWs = !state.useTls) },
+        onDisconnectWifiRobot = viewModel::disconnectWifiRobot,
+        onOpenConversation = onOpenConversation,
         modifier = modifier
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PairingScreen(
     state: PairingUiState,
@@ -89,12 +106,16 @@ fun PairingScreen(
     onPairBle: (DiscoveredRobot) -> Unit,
     onProvisionWifi: () -> Unit,
     onToggleWifiDiscovery: () -> Unit,
-    onSelectWifiHost: (String, Int) -> Unit,
+    onSelectWifiHost: (String, Int, String) -> Unit,
     onConnectWifiRobot: () -> Unit,
+    onDisconnectWifiRobot: () -> Unit = {},
+    onOpenConversation: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var blePermissionError by remember { mutableStateOf<String?>(null) }
+    var showBleWifiProvision by rememberSaveable { mutableStateOf(false) }
+
     val blePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -109,10 +130,13 @@ fun PairingScreen(
         }
     }
 
+    val wsConnected = state.webSocketState == WebSocketConnectionState.CONNECTED
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .imePadding(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -121,23 +145,25 @@ fun PairingScreen(
                 colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Pair & Provision Robot", style = MaterialTheme.typography.headlineSmall)
-                        Text(
-                            "BLE Challenge-Response + AES-GCM Wi-Fi",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.End,
+                    Text(
+                        text = "Pair & Connect ESP32-S3",
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "BLE Setup + Wi-Fi WebSocket Link",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PairingBadge(
@@ -160,6 +186,36 @@ fun PairingScreen(
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
+                        PairingBadge(
+                            text = "WS: ${state.webSocketState.name}",
+                            containerColor = if (wsConnected) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            contentColor = if (wsConnected) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    if (wsConnected) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(onClick = onOpenConversation) {
+                                Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open Talk")
+                            }
+                            OutlinedButton(onClick = onDisconnectWifiRobot) {
+                                Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Disconnect")
+                            }
+                        }
                     }
                 }
             }
@@ -197,11 +253,14 @@ fun PairingScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "1. Discovery (BLE & Local mDNS)",
+                        "1. Find Your Robot (BLE & Wi-Fi mDNS)",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(onClick = {
                             if (state.isScanningBle) {
                                 onToggleBleScan()
@@ -244,7 +303,7 @@ fun PairingScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(ble.name ?: "Buddy Robot", style = MaterialTheme.typography.titleSmall)
                         Text(
                             "${ble.address} • RSSI ${ble.rssi} dBm",
@@ -272,7 +331,7 @@ fun PairingScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(wifi.serviceName, style = MaterialTheme.typography.titleSmall)
                         Text(
                             "${wifi.hostAddress}:${wifi.port}",
@@ -280,7 +339,7 @@ fun PairingScreen(
                             color = MaterialTheme.colorScheme.tertiary
                         )
                     }
-                    OutlinedButton(onClick = { onSelectWifiHost(wifi.hostAddress, wifi.port) }) {
+                    OutlinedButton(onClick = { onSelectWifiHost(wifi.hostAddress, wifi.port, wifi.serviceName) }) {
                         Text("Use Host")
                     }
                 }
@@ -293,9 +352,9 @@ fun PairingScreen(
                 colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "2. Encrypted Wi-Fi Provisioning & WebSocket Link",
+                        "2. Connect Wi-Fi WebSocket",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -313,30 +372,6 @@ fun PairingScreen(
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
-                    OutlinedTextField(
-                        value = state.wifiSsid,
-                        onValueChange = { onFieldChange(null, null, it, null, null, null, null) },
-                        label = { Text("Wi-Fi SSID (for BLE provisioning)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = state.wifiPsk,
-                        onValueChange = { onFieldChange(null, null, null, it, null, null, null) },
-                        label = { Text("Wi-Fi Password") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    OutlinedButton(
-                        onClick = onProvisionWifi,
-                        modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Send Encrypted Wi-Fi Provisioning via BLE")
-                    }
-
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = state.wsHost,
@@ -365,7 +400,8 @@ fun PairingScreen(
                                 MaterialTheme.colorScheme.tertiary
                             } else {
                                 Color(0xFFF59E0B)
-                            }
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                         Switch(
                             checked = state.useTls,
@@ -374,7 +410,50 @@ fun PairingScreen(
                     }
 
                     Button(onClick = onConnectWifiRobot, modifier = Modifier.fillMaxWidth()) {
-                        Text("Pair & Connect Wi-Fi WebSocket")
+                        Text(if (wsConnected) "Reconnect Wi-Fi WebSocket" else "Pair & Connect Wi-Fi WebSocket")
+                    }
+
+                    OutlinedButton(
+                        onClick = { showBleWifiProvision = !showBleWifiProvision },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("BLE Wi-Fi Provisioning (Optional)")
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            if (showBleWifiProvision) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showBleWifiProvision) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = state.wifiSsid,
+                                onValueChange = { onFieldChange(null, null, it, null, null, null, null) },
+                                label = { Text("Wi-Fi SSID") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = state.wifiPsk,
+                                onValueChange = { onFieldChange(null, null, null, it, null, null, null) },
+                                label = { Text("Wi-Fi Password") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            OutlinedButton(
+                                onClick = onProvisionWifi,
+                                modifier = Modifier.fillMaxWidth(),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Send Encrypted Wi-Fi Credentials via BLE")
+                            }
+                        }
                     }
                 }
             }
@@ -394,6 +473,8 @@ private fun PairingBadge(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }

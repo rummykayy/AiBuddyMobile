@@ -8,6 +8,7 @@ import com.buddy.mobile.connectivity.ble.BleConnectionState
 import com.buddy.mobile.connectivity.ble.BuddyBleClient
 import com.buddy.mobile.connectivity.ble.DiscoveredRobot
 import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
+import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
 import com.buddy.mobile.connectivity.websocket.WebSocketEndpointConfig
 import com.buddy.mobile.connectivity.wifi.DiscoveredWifiRobot
 import com.buddy.mobile.connectivity.wifi.WifiDiscoveryManager
@@ -27,19 +28,20 @@ import javax.inject.Inject
 
 data class PairingUiState(
     val bleState: BleConnectionState = BleConnectionState.DISCONNECTED,
+    val webSocketState: WebSocketConnectionState = WebSocketConnectionState.DISCONNECTED,
     val isScanningBle: Boolean = false,
     val isDiscoveringWifi: Boolean = false,
     val discoveredBleRobots: List<DiscoveredRobot> = emptyList(),
     val discoveredWifiRobots: List<DiscoveredWifiRobot> = emptyList(),
     val pairedCount: Int = 0,
     val maxPairedRobots: Int = BuddyLimits.MAX_PAIRED_ROBOTS,
-    val selectedRobotId: String = "buddy-esp32-01",
+    val selectedRobotId: String = "buddy-esp32s3-01",
     val displayName: String = "Buddy Mini 1",
     val wifiSsid: String = "",
     val wifiPsk: String = "",
     val wsHost: String = "192.168.1.50",
     val wsPort: String = "8765",
-    val useTls: Boolean = true,
+    val useTls: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -64,6 +66,11 @@ class PairingViewModel @Inject constructor(
         viewModelScope.launch {
             bleClient.connectionState.collect { state ->
                 _uiState.update { it.copy(bleState = state) }
+            }
+        }
+        viewModelScope.launch {
+            webSocketClient.connectionState.collect { wsState ->
+                _uiState.update { it.copy(webSocketState = wsState) }
             }
         }
         viewModelScope.launch {
@@ -276,6 +283,18 @@ class PairingViewModel @Inject constructor(
                 _uiState.update { it.copy(errorMessage = err.message) }
             }
         )
+    }
+
+    fun disconnectWifiRobot() {
+        webSocketClient.disconnect("user_disconnected")
+        val robotId = _uiState.value.selectedRobotId.trim()
+        if (robotId.isNotBlank()) {
+            robotManager.updateConnectionAndTelemetry(
+                robotId = robotId,
+                connectionMode = RobotConnectionMode.DISCONNECTED
+            )
+        }
+        _uiState.update { it.copy(statusMessage = "Disconnected from robot WebSocket") }
     }
 
     override fun onCleared() {
