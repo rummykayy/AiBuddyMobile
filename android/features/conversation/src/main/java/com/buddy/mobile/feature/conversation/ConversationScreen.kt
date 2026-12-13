@@ -121,6 +121,7 @@ fun ConversationRoute(
         onMicError = viewModel::onMicError,
         onToggleRobotMic = viewModel::toggleRobotMicListening,
         onToggleLanguage = viewModel::toggleLanguage,
+        onToggleWakeWordState = viewModel::toggleWakeWordConversationState,
         modifier = modifier
     )
 }
@@ -145,6 +146,7 @@ fun ConversationScreen(
     onMicError: (String) -> Unit,
     onToggleRobotMic: () -> Unit,
     onToggleLanguage: () -> Unit = {},
+    onToggleWakeWordState: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -377,6 +379,33 @@ fun ConversationScreen(
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
+                                }
+                                if (state.wakeWordEnabled) {
+                                    Surface(
+                                        onClick = onToggleWakeWordState,
+                                        shape = RoundedCornerShape(50),
+                                        color = if (state.isWakeWordConversationActive) {
+                                            MaterialTheme.colorScheme.tertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (state.isWakeWordConversationActive) {
+                                                "Buddy Active"
+                                            } else {
+                                                "Say \"Buddy\""
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (state.isWakeWordConversationActive) {
+                                                MaterialTheme.colorScheme.onTertiaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

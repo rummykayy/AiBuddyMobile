@@ -59,6 +59,7 @@ fun SettingsRoute(
         onSelectDefaultSource = viewModel::setDefaultAudioSource,
         onSelectDefaultSink = viewModel::setDefaultAudioSink,
         onSelectLanguage = viewModel::setLanguage,
+        onToggleWakeWord = viewModel::setEnableWakeWord,
         onToggleWebGrounding = viewModel::setEnableWebSearchGrounding,
         onToggleLaptopTrace = viewModel::setEnableLaptopTraceStream,
         onLaptopTraceUrlChange = viewModel::setLaptopTraceUrl,
@@ -81,6 +82,7 @@ fun SettingsScreen(
     onSelectDefaultSource: (AudioSource) -> Unit,
     onSelectDefaultSink: (AudioSink) -> Unit,
     onSelectLanguage: (BuddyLanguage) -> Unit = {},
+    onToggleWakeWord: (Boolean) -> Unit = {},
     onToggleWebGrounding: (Boolean) -> Unit = {},
     onToggleLaptopTrace: (Boolean) -> Unit = {},
     onLaptopTraceUrlChange: (String) -> Unit = {},
@@ -168,6 +170,12 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.tertiary
                         )
                     }
+                    SettingToggleRow(
+                        title = "Require Wake Word (\"Buddy\")",
+                        subtitle = "Ignores background room noise until you say \"Buddy\", then keeps conversation active for 45s",
+                        checked = settings.enableWakeWord,
+                        onCheckedChange = onToggleWakeWord
+                    )
                     SettingToggleRow(
                         title = "Live Date, Time & Web Search Grounding",
                         subtitle = "Injects current day/date and fetches live internet facts when online",

@@ -245,16 +245,26 @@ class AudioPipeline(
                         val elapsedMs = System.currentTimeMillis() - sttStartMs
                         transcriptResult.fold(
                             onSuccess = { text ->
+                                val isRecognized = text.isNotBlank()
+                                val shouldWarn = isRecognized || forceFinalize
                                 BuddyTraceBus.record(
                                     category = TraceCategory.STT,
-                                    title = if (text.isNotBlank()) "STT Recognized" else "STT Empty Result",
+                                    title = when {
+                                        isRecognized -> "STT Recognized"
+                                        forceFinalize -> "STT Empty Result"
+                                        else -> "STT No Speech (ambient)"
+                                    },
                                     detail = "lang=${routing.format.languageTag} bytes=${capturedAudio.size} elapsed=${elapsedMs}ms text=\"$text\"",
-                                    level = if (text.isNotBlank()) TraceLevel.INFO else TraceLevel.WARN,
+                                    level = when {
+                                        isRecognized -> TraceLevel.INFO
+                                        shouldWarn -> TraceLevel.WARN
+                                        else -> TraceLevel.DEBUG
+                                    },
                                     robotId = robotId
                                 )
-                                if (text.isNotBlank()) {
+                                if (isRecognized) {
                                     _events.tryEmit(AudioPipelineEvent.TranscriptReady(robotId, text, isFinal = true))
-                                } else {
+                                } else if (forceFinalize) {
                                     _events.tryEmit(
                                         AudioPipelineEvent.StreamError(
                                             robotId,

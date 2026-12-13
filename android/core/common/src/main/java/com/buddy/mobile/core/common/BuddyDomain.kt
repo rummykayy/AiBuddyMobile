@@ -48,18 +48,39 @@ enum class BuddyLanguage(
     TAMIL("ta-IN", "ta", "IN", "Tamil", "தமிழ்")
 }
 
+enum class BuddyConversationPhase {
+    IDLE_WAKE_ARMED,
+    ACTIVE_CONVERSATION,
+    OPEN_MIC
+}
+
+data class BuddyConversationWindowState(
+    val phase: BuddyConversationPhase = BuddyConversationPhase.IDLE_WAKE_ARMED,
+    val expiresAtMs: Long = 0L,
+    val lastWakeWordAtMs: Long = 0L
+)
+
 data class BuddyRuntimePrefs(
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
     val enableWebSearchGrounding: Boolean = true,
     val enableLaptopTraceStream: Boolean = true,
-    val laptopTraceUrl: String = "http://192.168.18.9:8787"
+    val laptopTraceUrl: String = "http://192.168.18.9:8787",
+    val enableWakeWord: Boolean = true,
+    val wakeWord: String = "Buddy"
 )
 
 object BuddyRuntimeConfig {
     private val _prefs = MutableStateFlow(BuddyRuntimePrefs())
     val prefs: StateFlow<BuddyRuntimePrefs> = _prefs.asStateFlow()
 
+    private val _conversationWindow = MutableStateFlow(BuddyConversationWindowState())
+    val conversationWindow: StateFlow<BuddyConversationWindowState> = _conversationWindow.asStateFlow()
+
     fun update(transform: (BuddyRuntimePrefs) -> BuddyRuntimePrefs) {
         _prefs.update(transform)
+    }
+
+    fun updateConversationWindow(transform: (BuddyConversationWindowState) -> BuddyConversationWindowState) {
+        _conversationWindow.update(transform)
     }
 }

@@ -22,10 +22,12 @@ import com.buddy.mobile.connectivity.protocol.BuddyMessageTypes
 import com.buddy.mobile.connectivity.protocol.ProtocolSerializer
 import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
 import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
+import com.buddy.mobile.core.common.BuddyConversationPhase
 import com.buddy.mobile.core.common.BuddyLanguage
 import com.buddy.mobile.core.common.BuddyRuntimeConfig
 import com.buddy.mobile.core.common.BuddyTraceBus
 import com.buddy.mobile.core.common.TraceCategory
+import com.buddy.mobile.core.common.WakeWordCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,6 +54,8 @@ data class ConversationUiState(
     val isWebSocketConnected: Boolean = false,
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
     val webGroundingEnabled: Boolean = true,
+    val wakeWordEnabled: Boolean = true,
+    val isWakeWordConversationActive: Boolean = false,
     val partialTranscript: String? = null,
     val lastEventBanner: String? = null
 )
@@ -107,11 +111,16 @@ class ConversationViewModel @Inject constructor(
 
     val uiState: StateFlow<ConversationUiState> = combine(
         baseFlow,
-        BuddyRuntimeConfig.prefs
-    ) { base, prefs ->
+        BuddyRuntimeConfig.prefs,
+        BuddyRuntimeConfig.conversationWindow
+    ) { base, prefs, win ->
         base.copy(
             language = prefs.language,
-            webGroundingEnabled = prefs.enableWebSearchGrounding
+            webGroundingEnabled = prefs.enableWebSearchGrounding,
+            wakeWordEnabled = prefs.enableWakeWord,
+            isWakeWordConversationActive = prefs.enableWakeWord &&
+                win.phase == BuddyConversationPhase.ACTIVE_CONVERSATION &&
+                System.currentTimeMillis() < win.expiresAtMs
         )
     }.stateIn(
         scope = viewModelScope,
@@ -252,6 +261,23 @@ class ConversationViewModel @Inject constructor(
             BuddyLanguage.ENGLISH
         }
         setLanguage(next)
+    }
+
+    fun toggleWakeWordConversationState() {
+        val prefs = BuddyRuntimeConfig.prefs.value
+        if (!prefs.enableWakeWord) {
+            BuddyRuntimeConfig.update { it.copy(enableWakeWord = true) }
+            WakeWordCoordinator.disarmToWakeWord()
+            controls.update { it.copy(lastEventBanner = "Wake word \"Buddy\" enabled — say \"Buddy\" to talk") }
+            return
+        }
+        if (WakeWordCoordinator.isConversationActive()) {
+            WakeWordCoordinator.disarmToWakeWord()
+            controls.update { it.copy(lastEventBanner = "Standing by — say \"Buddy\" to start conversation") }
+        } else {
+            WakeWordCoordinator.activateConversationWindow()
+            controls.update { it.copy(lastEventBanner = "Conversation active (45s) — speak directly without \"Buddy\"") }
+        }
     }
 
     private fun applyAudioRouting(robotId: String, source: AudioSource, sink: AudioSink) {
@@ -404,6 +430,7 @@ class ConversationViewModel @Inject constructor(
         val text = spokenText.trim()
         controls.update { it.copy(isMicListening = false, partialTranscript = null) }
         if (text.isEmpty()) return
+        WakeWordCoordinator.activateConversationWindow()
         val robotId = ensureActiveOrPhoneSession()
         viewModelScope.launch {
             routeMessage(robotId, text, speakOutput = true)
@@ -414,6 +441,7 @@ class ConversationViewModel @Inject constructor(
         val robotId = ensureActiveOrPhoneSession()
         val text = controls.value.draftMessage.trim()
         if (text.isEmpty()) return
+        WakeWordCoordinator.activateConversationWindow()
         controls.update { it.copy(draftMessage = "") }
         viewModelScope.launch {
             routeMessage(robotId, text, speakOutput = true)

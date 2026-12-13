@@ -26,6 +26,9 @@ import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
 import com.buddy.mobile.core.common.BuddyRuntimeConfig
 import com.buddy.mobile.core.common.BuddyTraceBus
 import com.buddy.mobile.core.common.TraceCategory
+import com.buddy.mobile.core.common.TraceLevel
+import com.buddy.mobile.core.common.WakeWordCoordinator
+import com.buddy.mobile.core.common.WakeWordDecision
 import com.buddy.mobile.feature.settings.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -152,18 +155,71 @@ class RobotAudioBridge @Inject constructor(
 
                     is AudioPipelineEvent.TranscriptReady -> {
                         if (event.isFinal && event.text.isNotBlank()) {
-                            BuddyTraceBus.record(
-                                category = TraceCategory.AI_WEB,
-                                title = "Routing ESP32 Voice -> AI",
-                                detail = "\"${event.text}\"",
-                                robotId = event.robotId
-                            )
-                            scope.launch {
-                                val res = conversationRouter.route(
-                                    ConversationInput(robotId = event.robotId, text = event.text)
-                                )
-                                if (res is ConversationRouteResult.AiReply) {
-                                    audioPipeline.speakResponse(event.robotId, res.text)
+                            val prefs = BuddyRuntimeConfig.prefs.value
+                            when (val decision = WakeWordCoordinator.evaluateTranscript(
+                                rawTranscript = event.text,
+                                language = prefs.language,
+                                wakeWordEnabled = prefs.enableWakeWord
+                            )) {
+                                is WakeWordDecision.IgnoreAmbient -> {
+                                    BuddyTraceBus.record(
+                                        category = TraceCategory.AI_WEB,
+                                        title = "Ignored Ambient (awaiting \"Buddy\")",
+                                        detail = "\"${event.text}\"",
+                                        level = TraceLevel.DEBUG,
+                                        robotId = event.robotId
+                                    )
+                                }
+
+                                is WakeWordDecision.WakeOnly -> {
+                                    BuddyTraceBus.record(
+                                        category = TraceCategory.AI_WEB,
+                                        title = "Wake Word \"Buddy\" -> Conversation Active",
+                                        detail = "Heard=\"${event.text}\" | Reply=\"${decision.ackPrompt}\"",
+                                        level = TraceLevel.INFO,
+                                        robotId = event.robotId
+                                    )
+                                    scope.launch {
+                                        audioPipeline.speakResponse(event.robotId, decision.ackPrompt)
+                                        WakeWordCoordinator.refreshConversationWindowIfActive()
+                                    }
+                                }
+
+                                is WakeWordDecision.EndConversation -> {
+                                    BuddyTraceBus.record(
+                                        category = TraceCategory.AI_WEB,
+                                        title = "Conversation Ended -> Standby (\"Buddy\")",
+                                        detail = "\"${event.text}\"",
+                                        level = TraceLevel.INFO,
+                                        robotId = event.robotId
+                                    )
+                                    scope.launch {
+                                        audioPipeline.speakResponse(event.robotId, decision.goodbyePrompt)
+                                    }
+                                }
+
+                                is WakeWordDecision.RouteToAi -> {
+                                    val traceTitle = when {
+                                        !prefs.enableWakeWord -> "Routing ESP32 Voice -> AI"
+                                        decision.triggeredByWakeWord -> "Wake Word \"Buddy\" + Query -> AI"
+                                        else -> "Conversation Follow-Up -> AI"
+                                    }
+                                    BuddyTraceBus.record(
+                                        category = TraceCategory.AI_WEB,
+                                        title = traceTitle,
+                                        detail = "\"${decision.query}\"",
+                                        level = TraceLevel.INFO,
+                                        robotId = event.robotId
+                                    )
+                                    scope.launch {
+                                        val res = conversationRouter.route(
+                                            ConversationInput(robotId = event.robotId, text = decision.query)
+                                        )
+                                        if (res is ConversationRouteResult.AiReply) {
+                                            audioPipeline.speakResponse(event.robotId, res.text)
+                                        }
+                                        WakeWordCoordinator.refreshConversationWindowIfActive()
+                                    }
                                 }
                             }
                         }
@@ -251,6 +307,7 @@ class RobotAudioBridge @Inject constructor(
                 ) {
                     activeOutboundStreamId = null
                     activeInboundMicStreamId = null
+                    WakeWordCoordinator.disarmToWakeWord()
                     runCatching {
                         context.startService(BuddyRobotSessionService.createStopIntent(context))
                     }

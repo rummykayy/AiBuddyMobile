@@ -4,6 +4,7 @@ import com.buddy.mobile.ai.audio.AudioSink
 import com.buddy.mobile.ai.audio.AudioSource
 import com.buddy.mobile.core.common.BuddyLanguage
 import com.buddy.mobile.core.common.BuddyRuntimeConfig
+import com.buddy.mobile.core.common.WakeWordCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +16,7 @@ data class BuddySettings(
     val defaultAudioSource: AudioSource = AudioSource.ROBOT_MIC_WIFI,
     val defaultAudioSink: AudioSink = AudioSink.ROBOT_SPEAKER_WIFI,
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
+    val enableWakeWord: Boolean = true,
     val enableWebSearchGrounding: Boolean = true,
     val enableLaptopTraceStream: Boolean = true,
     val laptopTraceUrl: String = "http://192.168.18.9:8787",
@@ -37,8 +39,12 @@ class SettingsRepository @Inject constructor() {
                     language = next.language,
                     enableWebSearchGrounding = next.enableWebSearchGrounding,
                     enableLaptopTraceStream = next.enableLaptopTraceStream,
-                    laptopTraceUrl = next.laptopTraceUrl
+                    laptopTraceUrl = next.laptopTraceUrl,
+                    enableWakeWord = next.enableWakeWord
                 )
+            }
+            if (!next.enableWakeWord) {
+                WakeWordCoordinator.disarmToWakeWord()
             }
             next
         }

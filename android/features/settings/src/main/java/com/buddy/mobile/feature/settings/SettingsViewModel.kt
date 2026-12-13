@@ -34,6 +34,15 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
+    fun setEnableWakeWord(enabled: Boolean) {
+        settingsRepository.update { it.copy(enableWakeWord = enabled) }
+        BuddyTraceBus.record(
+            category = TraceCategory.SYSTEM,
+            title = "Wake word \"Buddy\" ${if (enabled) "enabled" else "disabled"}",
+            detail = if (enabled) "Requires saying 'Buddy' to start conversation" else "Open-mic continuous mode"
+        )
+    }
+
     fun setEnableWebSearchGrounding(enabled: Boolean) {
         settingsRepository.update { it.copy(enableWebSearchGrounding = enabled) }
     }

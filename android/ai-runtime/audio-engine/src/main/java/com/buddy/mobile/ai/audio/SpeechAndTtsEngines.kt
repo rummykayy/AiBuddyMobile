@@ -219,7 +219,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         out.flush()
                         delay(20L)
                     }
-                    withTimeoutOrNull(6_000L) { recognitionFinished.await() }
+                    withTimeoutOrNull(2_500L) { recognitionFinished.await() }
                 }
             }.onFailure {
                 runCatching { writePfd.close() }
