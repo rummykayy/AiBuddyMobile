@@ -294,11 +294,18 @@ class AndroidSpeechToTextEngine @Inject constructor(
                                 if (useOnDevice && (error == 13 || error == 12)) {
                                     unsupportedOnDeviceTags.add(format.languageTag)
                                 }
+                                val benignNoMatch = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                                 BuddyTraceBus.record(
                                     category = TraceCategory.STT,
-                                    title = "STT Callback Error ($engineTag)",
-                                    detail = "errorCode=$error lang=${format.languageTag} partial=\"$lastPartial\"",
-                                    level = if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) TraceLevel.WARN else TraceLevel.ERROR
+                                    title = if (benignNoMatch) {
+                                        "STT No Match ($engineTag)"
+                                    } else {
+                                        "STT Callback Error ($engineTag)"
+                                    },
+                                    detail = "errorCode=$error lang=${format.languageTag} partial=\"$lastPartial\"" +
+                                        if (benignNoMatch) " (no recognizable speech in clip; not a fault)" else "",
+                                    level = if (benignNoMatch) TraceLevel.DEBUG else TraceLevel.ERROR
                                 )
                                 if (!cont.isActive) return
                                 if (lastPartial.isNotBlank()) {

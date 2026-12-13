@@ -51,6 +51,7 @@ class AudioPipeline(
     private val utteranceBuffer = ByteArrayOutputStream()
     private val preRollFrames = ArrayDeque<ByteArray>(PRE_ROLL_LIMIT)
     private val fallbackSessionBuffer = ByteArrayOutputStream()
+    private val utteranceFrameRms = ArrayList<Double>()
     private val outboundSequence = AtomicLong(0L)
     private var micFramesLogged = 0L
     private var fallbackPeakRms = 0.0
@@ -87,6 +88,7 @@ class AudioPipeline(
             utteranceBuffer.reset()
             preRollFrames.clear()
             fallbackSessionBuffer.reset()
+            utteranceFrameRms.clear()
             micFramesLogged = 0L
             fallbackPeakRms = 0.0
         }
@@ -110,6 +112,7 @@ class AudioPipeline(
             utteranceBuffer.reset()
             preRollFrames.clear()
             fallbackSessionBuffer.reset()
+            utteranceFrameRms.clear()
         }
         _activeRouting.value = null
         setState(AudioPipelineState.IDLE)
@@ -196,6 +199,7 @@ class AudioPipeline(
             if (decision.speechActive || decision.type == VadEventType.SPEECH_START) {
                 if (utteranceBuffer.size() < MAX_UTTERANCE_BYTES) {
                     utteranceBuffer.write(pcmBytes)
+                    utteranceFrameRms.add(decision.rmsEnergy)
                 }
                 reachedMaxCap = utteranceBuffer.size() >= MAX_UTTERANCE_BYTES
             } else if (pcmBytes.isNotEmpty()) {
@@ -207,10 +211,13 @@ class AudioPipeline(
         }
 
         if (decision.type == VadEventType.SPEECH_END || forceFinalize || reachedMaxCap) {
+            var frameRmsSnapshot: List<Double> = emptyList()
             val capturedAudio = synchronized(utteranceLock) {
                 val vadBytes = utteranceBuffer.toByteArray()
                 utteranceBuffer.reset()
                 preRollFrames.clear()
+                frameRmsSnapshot = utteranceFrameRms.toList()
+                utteranceFrameRms.clear()
                 val sessionBytes = fallbackSessionBuffer.toByteArray()
                 fallbackSessionBuffer.reset()
                 val peak = fallbackPeakRms
@@ -228,9 +235,28 @@ class AudioPipeline(
             if ((decision.type == VadEventType.SPEECH_END && capturedAudio.size >= 19_200) ||
                 ((forceFinalize || reachedMaxCap) && capturedAudio.isNotEmpty())
             ) {
+                // Permanent errorCode=7 fix: never hand steady room noise to the platform recognizer.
+                // Explicit stop (forceFinalize) bypasses the gate because the user asked for a transcript.
+                if (!forceFinalize) {
+                    val verdict = assessSpeechLikeness(frameRmsSnapshot, vad.noiseFloorEstimate)
+                    if (!verdict.isSpeechLike) {
+                        vad.reportNoSpeech(verdict.meanRms)
+                        BuddyTraceBus.record(
+                            category = TraceCategory.AUDIO_MIC,
+                            title = "Skipped STT (ambient noise)",
+                            detail = "reason=${verdict.reason} frames=${verdict.frames} mean=${verdict.meanRms.toInt()} " +
+                                "p90=${verdict.p90Rms.toInt()} crest=${"%.2f".format(verdict.crest)} " +
+                                "floor=${vad.noiseFloorEstimate.toInt()} bytes=${capturedAudio.size}",
+                            level = TraceLevel.DEBUG,
+                            robotId = robotId
+                        )
+                        return
+                    }
+                }
                 if (!sttInFlight.compareAndSet(false, true)) {
                     return
                 }
+                val frameRmsForFeedback = frameRmsSnapshot.toList()
                 BuddyTraceBus.record(
                     category = TraceCategory.AUDIO_MIC,
                     title = "VAD Speech End -> STT",
@@ -271,6 +297,9 @@ class AudioPipeline(
                                             "Didn't catch clear speech from mic (${routing.format.languageTag})"
                                         )
                                     )
+                                } else if (frameRmsForFeedback.isNotEmpty()) {
+                                    // STT also found nothing: teach the VAD this ambient level is noise.
+                                    vad.reportNoSpeech(frameRmsForFeedback.average())
                                 }
                             },
                             onFailure = { error ->
@@ -416,5 +445,42 @@ class AudioPipeline(
     private companion object {
         private const val MAX_UTTERANCE_BYTES = 16_000 * 2 * 8
         private const val PRE_ROLL_LIMIT = 4
+        private const val MIN_SPEECH_FRAMES = 10
+        private const val MIN_P90_OVER_FLOOR = 2.0
+        private const val MIN_CREST = 1.5
+    }
+
+    internal data class SpeechLikeness(
+        val isSpeechLike: Boolean,
+        val reason: String,
+        val frames: Int,
+        val meanRms: Double,
+        val p90Rms: Double,
+        val crest: Double
+    )
+
+    /**
+     * Decides whether a VAD-flagged utterance looks like speech (clearly above the learned noise floor and with
+     * a speech-like loud/quiet envelope) versus steady ambient noise that Google SpeechRecognizer rejects with
+     * ERROR_NO_MATCH (errorCode=7).
+     */
+    internal fun assessSpeechLikeness(frameRms: List<Double>, noiseFloor: Double): SpeechLikeness {
+        val n = frameRms.size
+        if (n < MIN_SPEECH_FRAMES) {
+            return SpeechLikeness(false, "too_short", n, frameRms.average().takeIf { !it.isNaN() } ?: 0.0, 0.0, 0.0)
+        }
+        val sorted = frameRms.sorted()
+        val mean = frameRms.average()
+        val p25 = sorted[(n * 0.25).toInt().coerceIn(0, n - 1)]
+        val p90 = sorted[(n * 0.90).toInt().coerceIn(0, n - 1)]
+        val crest = if (p25 > 1.0) p90 / p25 else Double.MAX_VALUE
+        val floor = noiseFloor.coerceAtLeast(150.0)
+        return when {
+            p90 < floor * MIN_P90_OVER_FLOOR ->
+                SpeechLikeness(false, "not_above_floor", n, mean, p90, crest)
+            crest < MIN_CREST ->
+                SpeechLikeness(false, "flat_envelope", n, mean, p90, crest)
+            else -> SpeechLikeness(true, "speech_like", n, mean, p90, crest)
+        }
     }
 }

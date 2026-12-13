@@ -236,6 +236,84 @@ class AudioPipelineTest {
         collectJob.cancel()
     }
 
+    private fun robotFrame(amplitude: Short, seq: Long) = BinaryAudioFrame(
+        streamIdHash = "robot-1".hashCode(),
+        sequence = seq,
+        timestampMs = seq * 20L,
+        audioBytes = pcmFrameWithAmplitude(amplitude)
+    )
+
+    @Test
+    fun steadyAmbientNoise_isNeverSentToStt_andRaisesVadNoiseFloor() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector(
+            speechRmsThreshold = 400.0,
+            startTriggerFrames = 1,
+            hangoverSilenceFrames = 2,
+            adaptiveNoiseFloor = true
+        )
+        val stt = FakeSttEngine("should not be called")
+        val pipeline = AudioPipeline(vad, stt, FakeTtsEngine(), BoundedAudioJitterBuffer(), dispatcher)
+        pipeline.configureRouting(
+            AudioRoutingConfig("robot-1", AudioSource.ROBOT_MIC_WIFI, AudioSink.ROBOT_SPEAKER_WIFI)
+        )
+
+        var seq = 0L
+        // Seed noise floor with quiet frames, then 40 frames of steady loud-ish room noise (flat envelope).
+        repeat(8) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(100, seq++)) }
+        repeat(40) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(1500, seq++)) }
+        repeat(4) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(10, seq++)) }
+        advanceUntilIdle()
+
+        assertTrue("steady noise must not reach STT", stt.transcribedChunks.isEmpty())
+        assertTrue("VAD noise floor must adapt upward", vad.noiseFloorEstimate >= 1000.0)
+    }
+
+    @Test
+    fun speechWithPausesAndPeaks_isSentToStt() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector(
+            speechRmsThreshold = 400.0,
+            startTriggerFrames = 1,
+            hangoverSilenceFrames = 2,
+            adaptiveNoiseFloor = false
+        )
+        val stt = FakeSttEngine("what is today's date")
+        val pipeline = AudioPipeline(vad, stt, FakeTtsEngine(), BoundedAudioJitterBuffer(), dispatcher)
+        val events = mutableListOf<AudioPipelineEvent>()
+        val collectJob = launch { pipeline.events.collect { events.add(it) } }
+        advanceUntilIdle()
+        pipeline.configureRouting(
+            AudioRoutingConfig("robot-1", AudioSource.ROBOT_MIC_WIFI, AudioSink.ROBOT_SPEAKER_WIFI)
+        )
+
+        var seq = 0L
+        repeat(12) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(3000, seq++)) }
+        repeat(12) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(800, seq++)) }
+        repeat(8) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(3000, seq++)) }
+        repeat(4) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(10, seq++)) }
+        advanceUntilIdle()
+
+        assertEquals(1, stt.transcribedChunks.size)
+        assertEquals(
+            "what is today's date",
+            events.filterIsInstance<AudioPipelineEvent.TranscriptReady>().single().text
+        )
+        collectJob.cancel()
+    }
+
+    @Test
+    fun vadReportNoSpeech_raisesAdaptiveFloorOnlyWhenAdaptive() {
+        val adaptive = EnergyFrameVadDetector(adaptiveNoiseFloor = true)
+        adaptive.reportNoSpeech(1500.0)
+        assertTrue(adaptive.noiseFloorEstimate >= 1500.0)
+
+        val fixed = EnergyFrameVadDetector(speechRmsThreshold = 400.0, adaptiveNoiseFloor = false)
+        val before = fixed.noiseFloorEstimate
+        fixed.reportNoSpeech(2500.0)
+        assertEquals(before, fixed.noiseFloorEstimate, 0.0001)
+    }
+
     private fun buildPcm16Wav(
         sampleRateHz: Int,
         channels: Int,

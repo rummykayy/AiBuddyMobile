@@ -21,6 +21,15 @@ data class VadDecision(
 interface VoiceActivityDetector {
     fun processPcm16Frame(pcmBytes: ByteArray): VadDecision
     fun reset()
+
+    /** Current adaptive ambient noise floor (RMS), or 0.0 when the detector does not track one. */
+    val noiseFloorEstimate: Double get() = 0.0
+
+    /**
+     * Feedback from the pipeline that an utterance the VAD flagged as speech was actually ambient noise
+     * (STT found nothing). Detectors should raise their noise floor so the same noise stops triggering.
+     */
+    fun reportNoSpeech(meanRms: Double) {}
 }
 
 /**
@@ -46,6 +55,14 @@ class EnergyFrameVadDetector(
     private var noiseFloorSeeded: Boolean = false
 
     val currentNoiseFloor: Double get() = noiseFloorRms
+
+    override val noiseFloorEstimate: Double get() = noiseFloorRms
+
+    override fun reportNoSpeech(meanRms: Double) {
+        if (!adaptiveNoiseFloor || meanRms <= 0.0) return
+        noiseFloorRms = maxOf(noiseFloorRms, meanRms).coerceIn(150.0, NOISE_FLOOR_MAX)
+        noiseFloorSeeded = true
+    }
 
     override fun processPcm16Frame(pcmBytes: ByteArray): VadDecision {
         val rms = computePcm16Rms(pcmBytes)
@@ -86,7 +103,7 @@ class EnergyFrameVadDetector(
             } else {
                 consecutiveSpeechFrames = 0
                 if (adaptiveNoiseFloor && rms > 1.0 && rms < noiseFloorRms * 1.45) {
-                    noiseFloorRms = (noiseFloorRms * 0.94 + rms * 0.06).coerceIn(150.0, 1200.0)
+                    noiseFloorRms = (noiseFloorRms * 0.94 + rms * 0.06).coerceIn(150.0, NOISE_FLOOR_MAX)
                 }
             }
             return VadDecision(VadEventType.SILENCE, rms, speechActive = false)
@@ -116,6 +133,8 @@ class EnergyFrameVadDetector(
     }
 
     companion object {
+        const val NOISE_FLOOR_MAX: Double = 3000.0
+
         fun computePcm16Rms(pcmBytes: ByteArray): Double {
             val sampleCount = pcmBytes.size / 2
             if (sampleCount <= 0) return 0.0
