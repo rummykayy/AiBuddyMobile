@@ -25,6 +25,11 @@ import com.buddy.mobile.ai.scheduler.ScheduledInferenceRequest
 import com.buddy.mobile.connectivity.protocol.RobotCommandPayload
 import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
 import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
+import com.buddy.mobile.core.common.BuddyLanguage
+import com.buddy.mobile.core.common.BuddyRuntimeConfig
+import com.buddy.mobile.core.common.BuddyTraceBus
+import com.buddy.mobile.core.common.TraceCategory
+import com.buddy.mobile.core.common.TraceLevel
 import com.buddy.mobile.core.network.BuddyCloudApi
 import com.buddy.mobile.core.network.BuddyCloudConfig
 import com.buddy.mobile.core.network.CloudAiSessionTokenRequestDto
@@ -87,7 +92,9 @@ object AppRuntimeModule {
     @Singleton
     fun provideLocalInferenceGateway(
         inferenceScheduler: InferenceScheduler,
-        localInferenceEngine: LocalInferenceEngine
+        localInferenceEngine: LocalInferenceEngine,
+        liveWebGrounder: LiveWebGrounder,
+        networkStatusProvider: NetworkStatusProvider
     ): LocalInferenceGateway = object : LocalInferenceGateway {
         override val isLocalModelReady: Boolean
             get() = localInferenceEngine.activeModelInfo != null
@@ -97,21 +104,67 @@ object AppRuntimeModule {
             prompt: String,
             contextTurns: List<ConversationTurn>
         ): Result<String> {
+            val prefs = BuddyRuntimeConfig.prefs.value
+            val grounding = liveWebGrounder.ground(
+                query = prompt,
+                online = networkStatusProvider.isOnline(),
+                webEnabled = prefs.enableWebSearchGrounding,
+                language = prefs.language
+            )
+            if (!grounding.directDateAnswer.isNullOrBlank()) {
+                return Result.success(grounding.directDateAnswer)
+            }
+
+            val languageInstruction = if (prefs.language == BuddyLanguage.TAMIL) {
+                "Respond naturally and concisely in Tamil script (தமிழ்). Keep replies friendly and conversational for speech."
+            } else {
+                "Respond clearly and concisely in natural English suitable for spoken robot playback."
+            }
             val formattedPrompt = buildString {
-                append("<|im_start|>system\nYou are Buddy, a helpful physical robot assistant.<|im_end|>\n")
-                for (turn in contextTurns) {
+                append("<|im_start|>system\n")
+                append("You are Buddy, a helpful physical robot assistant.\n")
+                append(grounding.currentDateTimeLine).append('\n')
+                append(languageInstruction).append('\n')
+                if (!grounding.webFacts.isNullOrBlank()) {
+                    append("Live verified internet context (use this up-to-date info):\n")
+                    append(grounding.webFacts).append('\n')
+                }
+                append("<|im_end|>\n")
+                for (turn in contextTurns.takeLast(6)) {
                     val roleTag = if (turn.role == TurnRole.USER) "user" else "assistant"
                     append("<|im_start|>$roleTag\n${turn.text}<|im_end|>\n")
                 }
                 append("<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n")
             }
-            return inferenceScheduler.submit(
+            val startMs = System.currentTimeMillis()
+            val res = inferenceScheduler.submit(
                 ScheduledInferenceRequest(
                     requestId = UUID.randomUUID().toString(),
                     robotId = robotId,
                     prompt = formattedPrompt
                 )
             )
+            val elapsedMs = System.currentTimeMillis() - startMs
+            res.fold(
+                onSuccess = { reply ->
+                    BuddyTraceBus.record(
+                        category = TraceCategory.AI_WEB,
+                        title = "Local Qwen Reply (${prefs.language.tag})",
+                        detail = "latency=${elapsedMs}ms sources=${grounding.sources.joinToString(",").ifBlank { "local" }} reply=\"${reply.take(120)}\"",
+                        robotId = robotId
+                    )
+                },
+                onFailure = { err ->
+                    BuddyTraceBus.record(
+                        category = TraceCategory.AI_WEB,
+                        title = "Local Qwen Error",
+                        detail = "${err.message} (${elapsedMs}ms)",
+                        level = TraceLevel.ERROR,
+                        robotId = robotId
+                    )
+                }
+            )
+            return res
         }
 
         override fun cancelRobotGeneration(robotId: String) {
@@ -186,13 +239,31 @@ object AppRuntimeModule {
     @Provides
     @Singleton
     fun provideEsp32OfflineFallbackGateway(
-        webSocketClient: BuddyWebSocketClient
+        webSocketClient: BuddyWebSocketClient,
+        liveWebGrounder: LiveWebGrounder,
+        networkStatusProvider: NetworkStatusProvider
     ): Esp32OfflineFallbackGateway = object : Esp32OfflineFallbackGateway {
         override suspend fun triggerOfflineFallback(robotId: String, prompt: String): Result<String> {
-            val linkState = webSocketClient.connectionState.value
-            return Result.success(
-                "ESP32-S3 standalone offline fallback active for $robotId (link=${linkState.name}; local phone GGUF not loaded)."
+            val prefs = BuddyRuntimeConfig.prefs.value
+            val grounding = liveWebGrounder.ground(
+                query = prompt,
+                online = networkStatusProvider.isOnline(),
+                webEnabled = prefs.enableWebSearchGrounding,
+                language = prefs.language
             )
+            if (!grounding.directDateAnswer.isNullOrBlank()) {
+                return Result.success(grounding.directDateAnswer)
+            }
+            if (!grounding.webFacts.isNullOrBlank()) {
+                return Result.success(grounding.webFacts)
+            }
+            val linkState = webSocketClient.connectionState.value
+            val msg = if (prefs.language == BuddyLanguage.TAMIL) {
+                "${grounding.currentDateTimeLine}. ESP32-S3 தயார் நிலையில் உள்ளது (இணைப்பு=${linkState.name})."
+            } else {
+                "ESP32-S3 ready for $robotId (link=${linkState.name}; ${grounding.currentDateTimeLine}; local phone GGUF still loading)."
+            }
+            return Result.success(msg)
         }
     }
 

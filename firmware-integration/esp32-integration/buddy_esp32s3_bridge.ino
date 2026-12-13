@@ -664,15 +664,36 @@ static void pumpBuddyMicFrame() {
     int16_t pcm16[320];
     size_t bytesRead = 0;
     if (i2s_channel_read(buddyRxChan, rawStereo, sizeof(rawStereo), &bytesRead, 25) == ESP_OK && bytesRead >= 8) {
+        static float dcXPrev = 0.0f;
+        static float dcYPrev = 0.0f;
+        static uint32_t txCount = 0;
+        static int32_t peakWindow = 0;
+
         size_t frames = bytesRead / (2 * sizeof(int32_t));
         if (frames > 320) frames = 320;
         for (size_t i = 0; i < frames; i++) {
             int32_t l = rawStereo[i * 2];
             int32_t r = rawStereo[i * 2 + 1];
             int32_t s = (l != 0) ? l : r;
-            pcm16[i] = (int16_t)(s >> 14);
+            // Shift 24-bit INMP441 sample with +6 dB voice gain and 1st-order DC high-pass filter
+            float x = (float)(s >> 13);
+            float y = x - dcXPrev + 0.995f * dcYPrev;
+            dcXPrev = x;
+            dcYPrev = y;
+            if (y > 32767.0f) y = 32767.0f;
+            if (y < -32768.0f) y = -32768.0f;
+            int16_t sample = (int16_t)y;
+            pcm16[i] = sample;
+            int32_t absSample = sample < 0 ? -sample : sample;
+            if (absSample > peakWindow) peakWindow = absSample;
         }
-        sendBuddyMicPcm16((const uint8_t *)pcm16, frames * sizeof(int16_t), false);
+        if (sendBuddyMicPcm16((const uint8_t *)pcm16, frames * sizeof(int16_t), false)) {
+            txCount++;
+            if (txCount == 1 || (txCount % 50) == 0) {
+                Serial.printf("[BuddyBridge] Mic TX frames=%u peak=%d\n", (unsigned)txCount, (int)peakWindow);
+                peakWindow = 0;
+            }
+        }
     }
 }
 #endif
@@ -724,6 +745,26 @@ static void handleBootButtonAndSerial() {
             Serial.printf("[BuddyBridge] Found %d Wi-Fi networks:\n", n);
             for (int i = 0; i < n; i++) {
                 Serial.printf("  %d: %s (%d dBm)\n", i + 1, WiFi.SSID(i).c_str(), WiFi.RSSI(i));
+            }
+        } else if (cmd == "mic") {
+            int32_t rawStereo[640];
+            size_t bytesRead = 0;
+            if (buddyRxChan && i2s_channel_read(buddyRxChan, rawStereo, sizeof(rawStereo), &bytesRead, 100) == ESP_OK && bytesRead >= 8) {
+                size_t frames = bytesRead / (2 * sizeof(int32_t));
+                long long sum = 0;
+                int32_t minV = 32767, maxV = -32768;
+                for (size_t i = 0; i < frames; i++) {
+                    int32_t l = rawStereo[i * 2];
+                    int32_t r = rawStereo[i * 2 + 1];
+                    int32_t v = ((l != 0) ? l : r) >> 13;
+                    sum += v;
+                    if (v < minV) minV = v;
+                    if (v > maxV) maxV = v;
+                }
+                Serial.printf("[BuddyBridge] INMP441 sample frames=%u mean=%lld min=%d max=%d\n",
+                              (unsigned)frames, sum / (long long)(frames ? frames : 1), (int)minV, (int)maxV);
+            } else {
+                Serial.println("[BuddyBridge] INMP441 read failed or not initialized");
             }
         } else if (cmd == "beep") {
             Serial.println("[BuddyBridge] Playing 440Hz->660Hz speaker chime...");

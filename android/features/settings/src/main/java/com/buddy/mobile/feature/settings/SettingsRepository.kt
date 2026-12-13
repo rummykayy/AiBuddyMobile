@@ -2,6 +2,8 @@ package com.buddy.mobile.feature.settings
 
 import com.buddy.mobile.ai.audio.AudioSink
 import com.buddy.mobile.ai.audio.AudioSource
+import com.buddy.mobile.core.common.BuddyLanguage
+import com.buddy.mobile.core.common.BuddyRuntimeConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,10 +14,14 @@ import javax.inject.Singleton
 data class BuddySettings(
     val defaultAudioSource: AudioSource = AudioSource.ROBOT_MIC_WIFI,
     val defaultAudioSink: AudioSink = AudioSink.ROBOT_SPEAKER_WIFI,
+    val language: BuddyLanguage = BuddyLanguage.ENGLISH,
+    val enableWebSearchGrounding: Boolean = true,
+    val enableLaptopTraceStream: Boolean = true,
+    val laptopTraceUrl: String = "http://192.168.18.9:8787",
     val streamRawAudioToCloud: Boolean = false,
     val enableGeminiLiveWhenAuthorized: Boolean = true,
     val wifiOnlyModelDownloads: Boolean = true,
-    val allowDevPlaintextWs: Boolean = false
+    val allowDevPlaintextWs: Boolean = true
 )
 
 @Singleton
@@ -24,6 +30,17 @@ class SettingsRepository @Inject constructor() {
     val settings: StateFlow<BuddySettings> = _settings.asStateFlow()
 
     fun update(transform: (BuddySettings) -> BuddySettings) {
-        _settings.update(transform)
+        _settings.update { cur ->
+            val next = transform(cur)
+            BuddyRuntimeConfig.update {
+                it.copy(
+                    language = next.language,
+                    enableWebSearchGrounding = next.enableWebSearchGrounding,
+                    enableLaptopTraceStream = next.enableLaptopTraceStream,
+                    laptopTraceUrl = next.laptopTraceUrl
+                )
+            }
+            next
+        }
     }
 }

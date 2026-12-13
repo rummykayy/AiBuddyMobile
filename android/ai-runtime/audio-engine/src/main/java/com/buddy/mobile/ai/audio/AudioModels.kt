@@ -25,7 +25,8 @@ data class AudioFormatConfig(
     val sampleRateHz: Int = 16_000,
     val channels: Int = 1,
     val bitsPerSample: Int = 16,
-    val frameDurationMs: Int = 20
+    val frameDurationMs: Int = 20,
+    val languageTag: String = "en-US"
 ) {
     init {
         require(sampleRateHz > 0) { "sampleRateHz must be positive" }

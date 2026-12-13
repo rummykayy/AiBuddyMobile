@@ -1,0 +1,294 @@
+package com.buddy.mobile.ai
+
+import com.buddy.mobile.core.common.BuddyLanguage
+import com.buddy.mobile.core.common.BuddyTraceBus
+import com.buddy.mobile.core.common.TraceCategory
+import com.buddy.mobile.core.common.TraceLevel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class WebGroundingResult(
+    val currentDateTimeLine: String,
+    val directDateAnswer: String? = null,
+    val webFacts: String? = null,
+    val sources: List<String> = emptyList(),
+    val latencyMs: Long = 0L
+)
+
+/**
+ * Provides accurate live local date/time context and real-time HTTPS web search grounding
+ * (DuckDuckGo Instant Answer, Wikipedia REST summary, Open-Meteo weather) for up-to-date answers.
+ */
+@Singleton
+class LiveWebGrounder @Inject constructor(
+    baseHttpClient: OkHttpClient
+) {
+    private val httpClient: OkHttpClient = baseHttpClient.newBuilder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(2800, TimeUnit.MILLISECONDS)
+        .writeTimeout(2000, TimeUnit.MILLISECONDS)
+        .build()
+
+    fun currentDateTimeSummary(language: BuddyLanguage = BuddyLanguage.ENGLISH): String {
+        val now = ZonedDateTime.now()
+        val engFmt = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy 'at' h:mm a z (XXX)", Locale.ENGLISH)
+        val formatted = now.format(engFmt)
+        return if (language == BuddyLanguage.TAMIL) {
+            "Current Date/Time: $formatted (Tamil day: ${tamilDayName(now.dayOfWeek.value)})"
+        } else {
+            "Current Date/Time: $formatted"
+        }
+    }
+
+    suspend fun ground(
+        query: String,
+        online: Boolean,
+        webEnabled: Boolean,
+        language: BuddyLanguage
+    ): WebGroundingResult = withContext(Dispatchers.IO) {
+        val t0 = System.currentTimeMillis()
+        val now = ZonedDateTime.now()
+        val dateLine = currentDateTimeSummary(language)
+
+        // Direct date / day / time questions always return exact verified clock data
+        if (isDateTimeQuery(query)) {
+            val answer = buildDateAnswer(now, query, language)
+            BuddyTraceBus.record(
+                category = TraceCategory.AI_WEB,
+                title = "Live Date/Time Grounding",
+                detail = "lang=${language.tag} answer=\"$answer\""
+            )
+            return@withContext WebGroundingResult(
+                currentDateTimeLine = dateLine,
+                directDateAnswer = answer,
+                sources = listOf("system-clock"),
+                latencyMs = System.currentTimeMillis() - t0
+            )
+        }
+
+        if (!online || !webEnabled) {
+            return@withContext WebGroundingResult(
+                currentDateTimeLine = dateLine,
+                latencyMs = System.currentTimeMillis() - t0
+            )
+        }
+
+        val snippets = mutableListOf<String>()
+        val sources = mutableListOf<String>()
+
+        withTimeoutOrNull(3_200L) {
+            if (isWeatherQuery(query)) {
+                fetchOpenMeteoWeather(query)?.let { (summary, src) ->
+                    snippets.add(summary)
+                    sources.add(src)
+                }
+            }
+
+            if (snippets.isEmpty()) {
+                fetchDuckDuckGoInstant(query)?.let { (summary, src) ->
+                    snippets.add(summary)
+                    sources.add(src)
+                }
+            }
+
+            if (snippets.isEmpty()) {
+                fetchWikipediaSummary(query)?.let { (summary, src) ->
+                    snippets.add(summary)
+                    sources.add(src)
+                }
+            }
+
+            if (snippets.isEmpty()) {
+                fetchDuckDuckGoHtmlSnippets(query)?.let { (summary, src) ->
+                    snippets.add(summary)
+                    sources.add(src)
+                }
+            }
+        }
+
+        val latency = System.currentTimeMillis() - t0
+        val joined = snippets.joinToString("\n").take(900).ifBlank { null }
+        BuddyTraceBus.record(
+            category = TraceCategory.AI_WEB,
+            title = if (joined != null) "Web Grounding Hit" else "Web Grounding Empty",
+            detail = "q=\"${query.take(60)}\" sources=${sources.joinToString(",")} latency=${latency}ms",
+            level = if (joined != null) TraceLevel.INFO else TraceLevel.DEBUG
+        )
+
+        WebGroundingResult(
+            currentDateTimeLine = dateLine,
+            webFacts = joined,
+            sources = sources,
+            latencyMs = latency
+        )
+    }
+
+    private fun isDateTimeQuery(query: String): Boolean {
+        val lower = query.lowercase()
+        val engCues = listOf(
+            "what date", "today's date", "todays date", "current date", "what is the date",
+            "what day is", "today's day", "what time", "current time", "what year is it",
+            "which day", "date today", "day today", "time now"
+        )
+        val taCues = listOf("தேதி", "நாள்", "கிழமை", "நேரம்", "இன்று என்ன")
+        return engCues.any { lower.contains(it) } || taCues.any { query.contains(it) }
+    }
+
+    private fun isWeatherQuery(query: String): Boolean {
+        val lower = query.lowercase()
+        return lower.contains("weather") || lower.contains("temperature") ||
+            lower.contains("forecast") || query.contains("வானிலை")
+    }
+
+    private fun buildDateAnswer(now: ZonedDateTime, query: String, language: BuddyLanguage): String {
+        val lower = query.lowercase()
+        val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
+        val dateFmt = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.ENGLISH)
+        return if (language == BuddyLanguage.TAMIL) {
+            val tamilDay = tamilDayName(now.dayOfWeek.value)
+            val dateStr = "${now.dayOfMonth}/${now.monthValue}/${now.year}"
+            val timeStr = now.format(timeFmt)
+            "இன்று $tamilDay, தேதி $dateStr, இப்போது நேரம் $timeStr."
+        } else if (lower.contains("time") && !lower.contains("date") && !lower.contains("day")) {
+            "The current time is ${now.format(timeFmt)} on ${now.format(dateFmt)}."
+        } else {
+            "Today is ${now.format(dateFmt)}, and the current time is ${now.format(timeFmt)}."
+        }
+    }
+
+    private fun tamilDayName(dayOfWeek: Int): String = when (dayOfWeek) {
+        1 -> "திங்கட்கிழமை"
+        2 -> "செவ்வாய்க்கிழமை"
+        3 -> "புதன்கிழமை"
+        4 -> "வியாழக்கிழமை"
+        5 -> "வெள்ளிக்கிழமை"
+        6 -> "சனிக்கிழமை"
+        else -> "ஞாயிற்றுக்கிழமை"
+    }
+
+    private fun fetchOpenMeteoWeather(query: String): Pair<String, String>? = runCatching {
+        val city = extractCityCandidate(query).ifBlank { "Chennai" }
+        val geoUrl = "https://geocoding-api.open-meteo.com/v1/search".toHttpUrl().newBuilder()
+            .addQueryParameter("name", city)
+            .addQueryParameter("count", "1")
+            .build()
+        val geoBody = getUrl(geoUrl.toString()) ?: return@runCatching null
+        val results = JSONObject(geoBody).optJSONArray("results") ?: return@runCatching null
+        if (results.length() == 0) return@runCatching null
+        val loc = results.getJSONObject(0)
+        val lat = loc.getDouble("latitude")
+        val lon = loc.getDouble("longitude")
+        val place = listOfNotNull(
+            loc.optString("name").takeIf { it.isNotBlank() },
+            loc.optString("country").takeIf { it.isNotBlank() }
+        ).joinToString(", ")
+
+        val wxUrl = "https://api.open-meteo.com/v1/forecast".toHttpUrl().newBuilder()
+            .addQueryParameter("latitude", lat.toString())
+            .addQueryParameter("longitude", lon.toString())
+            .addQueryParameter("current", "temperature_2m,relative_humidity_2m,wind_speed_10m")
+            .build()
+        val wxBody = getUrl(wxUrl.toString()) ?: return@runCatching null
+        val cur = JSONObject(wxBody).optJSONObject("current") ?: return@runCatching null
+        val temp = cur.optDouble("temperature_2m")
+        val hum = cur.optInt("relative_humidity_2m")
+        val wind = cur.optDouble("wind_speed_10m")
+        "Live weather in $place: ${temp}°C, humidity ${hum}%, wind ${wind} km/h." to "open-meteo"
+    }.getOrNull()
+
+    private fun extractCityCandidate(query: String): String {
+        val m = Regex("(?:in|at|for)\\s+([A-Za-z][A-Za-z\\s]{1,24})", RegexOption.IGNORE_CASE).find(query)
+        return m?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
+
+    private fun fetchDuckDuckGoInstant(query: String): Pair<String, String>? = runCatching {
+        val url = "https://api.duckduckgo.com/".toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .addQueryParameter("format", "json")
+            .addQueryParameter("no_html", "1")
+            .addQueryParameter("skip_disambig", "1")
+            .build()
+        val body = getUrl(url.toString()) ?: return@runCatching null
+        val obj = JSONObject(body)
+        val answer = obj.optString("Answer").trim()
+        val abs = obj.optString("AbstractText").trim()
+        val best = answer.ifBlank { abs }.ifBlank {
+            val topics = obj.optJSONArray("RelatedTopics")
+            if (topics != null && topics.length() > 0) {
+                topics.optJSONObject(0)?.optString("Text").orEmpty().trim()
+            } else {
+                ""
+            }
+        }
+        if (best.isBlank()) null else (best.take(500) to "duckduckgo-ia")
+    }.getOrNull()
+
+    private fun fetchWikipediaSummary(query: String): Pair<String, String>? = runCatching {
+        val clean = query.replace(Regex("^(who is|what is|tell me about|explain)\\s+", RegexOption.IGNORE_CASE), "").trim()
+        val searchUrl = "https://en.wikipedia.org/w/api.php".toHttpUrl().newBuilder()
+            .addQueryParameter("action", "opensearch")
+            .addQueryParameter("search", clean.ifBlank { query })
+            .addQueryParameter("limit", "1")
+            .addQueryParameter("namespace", "0")
+            .addQueryParameter("format", "json")
+            .build()
+        val searchBody = getUrl(searchUrl.toString()) ?: return@runCatching null
+        val arr = JSONArray(searchBody)
+        val titles = arr.optJSONArray(1) ?: return@runCatching null
+        if (titles.length() == 0) return@runCatching null
+        val title = titles.getString(0)
+        val encoded = URLEncoder.encode(title.replace(" ", "_"), StandardCharsets.UTF_8.name())
+        val summaryJson = getUrl("https://en.wikipedia.org/api/rest_v1/page/summary/$encoded")
+            ?: return@runCatching null
+        val extract = JSONObject(summaryJson).optString("extract").trim()
+        if (extract.isBlank()) null else ("Wikipedia ($title): ${extract.take(550)}" to "wikipedia")
+    }.getOrNull()
+
+    private fun fetchDuckDuckGoHtmlSnippets(query: String): Pair<String, String>? = runCatching {
+        val url = "https://html.duckduckgo.com/html/".toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .build()
+        val html = getUrl(url.toString()) ?: return@runCatching null
+        val matches = Regex("<a[^>]*class=\"result__snippet\"[^>]*>(.*?)</a>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .findAll(html)
+            .take(2)
+            .map {
+                it.groupValues[1]
+                    .replace(Regex("<[^>]+>"), " ")
+                    .replace("&amp;", "&")
+                    .replace("&quot;", "\"")
+                    .replace("&#x27;", "'")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+            }
+            .filter { it.isNotBlank() }
+            .toList()
+        if (matches.isEmpty()) null else (matches.joinToString(" | ").take(600) to "duckduckgo-web")
+    }.getOrNull()
+
+    private fun getUrl(url: String): String? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "BuddyMobileAI/1.0 (Android; ESP32-S3 Robot Host)")
+            .get()
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            resp.body?.string()
+        }
+    }
+}

@@ -53,6 +53,7 @@ import com.buddy.mobile.ai.audio.AudioPipelineState
 import com.buddy.mobile.ai.conversation.RobotConnectionMode
 import com.buddy.mobile.ai.conversation.RobotSessionState
 import com.buddy.mobile.core.common.AiExecutionMode
+import com.buddy.mobile.core.common.BuddyLanguage
 
 private val AmberAccent = Color(0xFFF59E0B)
 private val AmberContainer = Color(0xFF452707)
@@ -77,6 +78,7 @@ fun DashboardRoute(
         onSelectRobot = viewModel::selectActiveRobot,
         onEmergencyStop = viewModel::triggerEmergencyStop,
         onUnpairRobot = viewModel::unpairRobot,
+        onToggleLanguage = viewModel::toggleLanguage,
         onOpenPairing = onOpenPairing,
         onOpenConversation = onOpenConversation,
         onOpenModels = onOpenModels,
@@ -94,6 +96,7 @@ fun DashboardScreen(
     onSelectRobot: (String) -> Unit,
     onEmergencyStop: (String) -> Unit,
     onUnpairRobot: (String) -> Unit,
+    onToggleLanguage: () -> Unit = {},
     onOpenPairing: () -> Unit,
     onOpenConversation: () -> Unit,
     onOpenModels: () -> Unit,
@@ -175,6 +178,32 @@ fun DashboardScreen(
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
+                        AssistChip(
+                            onClick = onToggleLanguage,
+                            label = {
+                                Text(if (state.language == BuddyLanguage.TAMIL) "Voice: தமிழ் (ta-IN)" else "Voice: English (en-US)")
+                            }
+                        )
+                        if (state.currentDateLabel.isNotBlank()) {
+                            StatusPill(
+                                label = "${state.currentDateLabel} • Web ${if (state.webGroundingEnabled) "ON" else "OFF"}",
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        StatusPill(
+                            label = "Traces: ${state.recentTraceCount} -> ${state.laptopTraceUrl.removePrefix("http://")}",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    state.latestTrace?.let { trace ->
+                        Text(
+                            text = "Latest Trace [${trace.category.name}]: ${trace.title} — ${trace.detail}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
                     }
                 }
             }

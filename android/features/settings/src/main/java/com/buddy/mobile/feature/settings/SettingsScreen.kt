@@ -16,10 +16,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -27,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.buddy.mobile.ai.audio.AudioSink
 import com.buddy.mobile.ai.audio.AudioSource
+import com.buddy.mobile.core.common.BuddyLanguage
 
 @Composable
 fun SettingsRoute(
@@ -52,6 +58,11 @@ fun SettingsRoute(
         settings = settings,
         onSelectDefaultSource = viewModel::setDefaultAudioSource,
         onSelectDefaultSink = viewModel::setDefaultAudioSink,
+        onSelectLanguage = viewModel::setLanguage,
+        onToggleWebGrounding = viewModel::setEnableWebSearchGrounding,
+        onToggleLaptopTrace = viewModel::setEnableLaptopTraceStream,
+        onLaptopTraceUrlChange = viewModel::setLaptopTraceUrl,
+        onSendTestTrace = viewModel::sendTestTrace,
         onToggleStreamAudioToCloud = viewModel::setStreamRawAudioToCloud,
         onToggleGeminiLive = viewModel::setEnableGeminiLive,
         onToggleWifiOnly = viewModel::setWifiOnlyDownloads,
@@ -69,6 +80,11 @@ fun SettingsScreen(
     settings: BuddySettings,
     onSelectDefaultSource: (AudioSource) -> Unit,
     onSelectDefaultSink: (AudioSink) -> Unit,
+    onSelectLanguage: (BuddyLanguage) -> Unit = {},
+    onToggleWebGrounding: (Boolean) -> Unit = {},
+    onToggleLaptopTrace: (Boolean) -> Unit = {},
+    onLaptopTraceUrlChange: (String) -> Unit = {},
+    onSendTestTrace: () -> Unit = {},
     onToggleStreamAudioToCloud: (Boolean) -> Unit,
     onToggleGeminiLive: (Boolean) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
@@ -96,6 +112,103 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                }
+            }
+        }
+
+        item {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Voice & AI Language",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Controls speech recognition, AI reply language, and ESP32 speaker TTS voice.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BuddyLanguage.entries.forEach { lang ->
+                            FilterChip(
+                                selected = settings.language == lang,
+                                onClick = { onSelectLanguage(lang) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("${lang.displayName} (${lang.nativeName})") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Public, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+                        Text(
+                            "Internet Knowledge & Date Grounding",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                    SettingToggleRow(
+                        title = "Live Date, Time & Web Search Grounding",
+                        subtitle = "Injects current day/date and fetches live internet facts when online",
+                        checked = settings.enableWebSearchGrounding,
+                        onCheckedChange = onToggleWebGrounding
+                    )
+                }
+            }
+        }
+
+        item {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.BugReport, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                        Text(
+                            "Laptop Admin Trace Console",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    SettingToggleRow(
+                        title = "Stream live ESP32 & AI transactions",
+                        subtitle = "Sends real-time WS, BLE, Mic, STT, TTS, and Web logs to laptop Admin UI",
+                        checked = settings.enableLaptopTraceStream,
+                        onCheckedChange = onToggleLaptopTrace
+                    )
+                    OutlinedTextField(
+                        value = settings.laptopTraceUrl,
+                        onValueChange = onLaptopTraceUrlChange,
+                        label = { Text("Laptop Admin Server URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(onClick = onSendTestTrace, modifier = Modifier.fillMaxWidth()) {
+                        Text("Send Test Trace Ping to Laptop")
+                    }
                 }
             }
         }

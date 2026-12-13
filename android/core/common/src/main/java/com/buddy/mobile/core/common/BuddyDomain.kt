@@ -1,5 +1,10 @@
 package com.buddy.mobile.core.common
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
 /**
  * Configurable product concurrency and safety limits (initial defaults, not hardware guarantees).
  */
@@ -30,4 +35,31 @@ enum class AiExecutionMode {
     LOCAL_QWEN,
     CLOUD_GEMINI_LIVE,
     ESP32_OFFLINE_FALLBACK
+}
+
+enum class BuddyLanguage(
+    val tag: String,
+    val ttsLanguage: String,
+    val ttsCountry: String,
+    val displayName: String,
+    val nativeName: String
+) {
+    ENGLISH("en-US", "en", "US", "English", "English"),
+    TAMIL("ta-IN", "ta", "IN", "Tamil", "தமிழ்")
+}
+
+data class BuddyRuntimePrefs(
+    val language: BuddyLanguage = BuddyLanguage.ENGLISH,
+    val enableWebSearchGrounding: Boolean = true,
+    val enableLaptopTraceStream: Boolean = true,
+    val laptopTraceUrl: String = "http://192.168.18.9:8787"
+)
+
+object BuddyRuntimeConfig {
+    private val _prefs = MutableStateFlow(BuddyRuntimePrefs())
+    val prefs: StateFlow<BuddyRuntimePrefs> = _prefs.asStateFlow()
+
+    fun update(transform: (BuddyRuntimePrefs) -> BuddyRuntimePrefs) {
+        _prefs.update(transform)
+    }
 }

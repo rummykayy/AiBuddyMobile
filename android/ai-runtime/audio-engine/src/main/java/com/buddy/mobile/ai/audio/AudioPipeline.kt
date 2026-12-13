@@ -2,6 +2,9 @@ package com.buddy.mobile.ai.audio
 
 import com.buddy.mobile.connectivity.protocol.BinaryAudioFrame
 import com.buddy.mobile.core.common.BuddyLimits
+import com.buddy.mobile.core.common.BuddyTraceBus
+import com.buddy.mobile.core.common.TraceCategory
+import com.buddy.mobile.core.common.TraceLevel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +48,11 @@ class AudioPipeline(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val utteranceLock = Any()
     private val utteranceBuffer = ByteArrayOutputStream()
+    private val preRollFrames = ArrayDeque<ByteArray>(PRE_ROLL_LIMIT)
+    private val fallbackSessionBuffer = ByteArrayOutputStream()
     private val outboundSequence = AtomicLong(0L)
+    private var micFramesLogged = 0L
+    private var fallbackPeakRms = 0.0
 
     private val _activeRouting = MutableStateFlow<AudioRoutingConfig?>(null)
     val activeRouting: StateFlow<AudioRoutingConfig?> = _activeRouting.asStateFlow()
@@ -76,9 +83,19 @@ class AudioPipeline(
         jitterBuffer.clear()
         synchronized(utteranceLock) {
             utteranceBuffer.reset()
+            preRollFrames.clear()
+            fallbackSessionBuffer.reset()
+            micFramesLogged = 0L
+            fallbackPeakRms = 0.0
         }
         _activeRouting.value = config
         setState(AudioPipelineState.LISTENING)
+        BuddyTraceBus.record(
+            category = TraceCategory.AUDIO_MIC,
+            title = "Audio routing configured",
+            detail = "${config.source.name} -> ${config.sink.name} (${config.format.languageTag})",
+            robotId = config.robotId
+        )
     }
 
     fun stopStream() {
@@ -89,6 +106,8 @@ class AudioPipeline(
         jitterBuffer.clear()
         synchronized(utteranceLock) {
             utteranceBuffer.reset()
+            preRollFrames.clear()
+            fallbackSessionBuffer.reset()
         }
         _activeRouting.value = null
         setState(AudioPipelineState.IDLE)
@@ -135,32 +154,108 @@ class AudioPipeline(
             bargeIn(robotId, reason = "vad_speech_interrupt")
         }
 
+        if (decision.type == VadEventType.SPEECH_START) {
+            BuddyTraceBus.record(
+                category = TraceCategory.AUDIO_MIC,
+                title = "VAD Speech Start",
+                detail = "rms=${decision.rmsEnergy.toInt()} source=${routing.source.name}",
+                robotId = robotId
+            )
+        }
+
         var reachedMaxCap = false
-        if (decision.speechActive || decision.type == VadEventType.SPEECH_START) {
-            synchronized(utteranceLock) {
+        synchronized(utteranceLock) {
+            micFramesLogged++
+            if (routing.source == AudioSource.ROBOT_MIC_WIFI &&
+                (micFramesLogged == 1L || micFramesLogged % 50L == 0L)
+            ) {
+                BuddyTraceBus.record(
+                    category = TraceCategory.AUDIO_MIC,
+                    title = "ESP32 Mic RX frame #$micFramesLogged",
+                    detail = "bytes=${pcmBytes.size} rms=${decision.rmsEnergy.toInt()} active=${decision.speechActive}",
+                    robotId = robotId
+                )
+            }
+            if (decision.rmsEnergy > fallbackPeakRms) {
+                fallbackPeakRms = decision.rmsEnergy
+            }
+            if (pcmBytes.isNotEmpty() && fallbackSessionBuffer.size() < MAX_UTTERANCE_BYTES) {
+                fallbackSessionBuffer.write(pcmBytes)
+            }
+
+            if (decision.type == VadEventType.SPEECH_START) {
+                while (preRollFrames.isNotEmpty()) {
+                    val pre = preRollFrames.removeFirst()
+                    if (utteranceBuffer.size() < MAX_UTTERANCE_BYTES) {
+                        utteranceBuffer.write(pre)
+                    }
+                }
+            }
+            if (decision.speechActive || decision.type == VadEventType.SPEECH_START) {
                 if (utteranceBuffer.size() < MAX_UTTERANCE_BYTES) {
                     utteranceBuffer.write(pcmBytes)
                 }
                 reachedMaxCap = utteranceBuffer.size() >= MAX_UTTERANCE_BYTES
+            } else if (pcmBytes.isNotEmpty()) {
+                if (preRollFrames.size >= PRE_ROLL_LIMIT) {
+                    preRollFrames.removeFirst()
+                }
+                preRollFrames.addLast(pcmBytes.copyOf())
             }
         }
 
         if (decision.type == VadEventType.SPEECH_END || forceFinalize || reachedMaxCap) {
             val capturedAudio = synchronized(utteranceLock) {
-                val bytes = utteranceBuffer.toByteArray()
+                val vadBytes = utteranceBuffer.toByteArray()
                 utteranceBuffer.reset()
-                bytes
+                preRollFrames.clear()
+                val sessionBytes = fallbackSessionBuffer.toByteArray()
+                fallbackSessionBuffer.reset()
+                val peak = fallbackPeakRms
+                fallbackPeakRms = 0.0
+                if (vadBytes.isNotEmpty()) {
+                    vadBytes
+                } else if (forceFinalize && routing.source == AudioSource.ROBOT_MIC_WIFI &&
+                    sessionBytes.isNotEmpty() && peak >= 80.0
+                ) {
+                    sessionBytes
+                } else {
+                    ByteArray(0)
+                }
             }
             if (capturedAudio.isNotEmpty()) {
                 setState(AudioPipelineState.TRANSCRIBING)
+                val sttStartMs = System.currentTimeMillis()
                 val transcriptResult = sttEngine.transcribeUtterance(capturedAudio, routing.format)
+                val elapsedMs = System.currentTimeMillis() - sttStartMs
                 transcriptResult.fold(
                     onSuccess = { text ->
+                        BuddyTraceBus.record(
+                            category = TraceCategory.STT,
+                            title = if (text.isNotBlank()) "STT Recognized" else "STT Empty Result",
+                            detail = "lang=${routing.format.languageTag} bytes=${capturedAudio.size} elapsed=${elapsedMs}ms text=\"$text\"",
+                            level = if (text.isNotBlank()) TraceLevel.INFO else TraceLevel.WARN,
+                            robotId = robotId
+                        )
                         if (text.isNotBlank()) {
                             _events.tryEmit(AudioPipelineEvent.TranscriptReady(robotId, text, isFinal = true))
+                        } else {
+                            _events.tryEmit(
+                                AudioPipelineEvent.StreamError(
+                                    robotId,
+                                    "Didn't catch clear speech from mic (${routing.format.languageTag})"
+                                )
+                            )
                         }
                     },
                     onFailure = { error ->
+                        BuddyTraceBus.record(
+                            category = TraceCategory.STT,
+                            title = "STT Failed",
+                            detail = "${error.message} (${capturedAudio.size}B, ${elapsedMs}ms)",
+                            level = TraceLevel.ERROR,
+                            robotId = robotId
+                        )
                         _events.tryEmit(
                             AudioPipelineEvent.StreamError(
                                 robotId,
@@ -172,6 +267,14 @@ class AudioPipeline(
                 if (_activeRouting.value != null && _state.value == AudioPipelineState.TRANSCRIBING) {
                     setState(AudioPipelineState.LISTENING)
                 }
+            } else if (forceFinalize && routing.source == AudioSource.ROBOT_MIC_WIFI) {
+                BuddyTraceBus.record(
+                    category = TraceCategory.AUDIO_MIC,
+                    title = "ESP32 Mic stopped with silence",
+                    detail = "No voice energy crossed threshold during stream",
+                    level = TraceLevel.WARN,
+                    robotId = robotId
+                )
             }
         }
     }
@@ -190,6 +293,7 @@ class AudioPipeline(
 
         val job = scope.launch {
             setState(AudioPipelineState.SPEAKING)
+            ttsEngine.setLanguageTag(routing.format.languageTag)
             when (routing.sink) {
                 AudioSink.PHONE_SPEAKER -> {
                     val result = ttsEngine.speakLocally(text)
@@ -282,5 +386,6 @@ class AudioPipeline(
 
     private companion object {
         private const val MAX_UTTERANCE_BYTES = 16_000 * 2 * 15
+        private const val PRE_ROLL_LIMIT = 4
     }
 }

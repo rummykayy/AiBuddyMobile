@@ -1,6 +1,7 @@
 package com.buddy.mobile.ai
 
 import android.util.Log
+import com.buddy.mobile.ai.audio.AudioFormatConfig
 import com.buddy.mobile.ai.audio.AudioPipeline
 import com.buddy.mobile.ai.audio.AudioPipelineEvent
 import com.buddy.mobile.ai.audio.AudioRoutingConfig
@@ -15,6 +16,9 @@ import com.buddy.mobile.connectivity.protocol.ProtocolSerializer
 import com.buddy.mobile.connectivity.protocol.RobotStatusPayload
 import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
 import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
+import com.buddy.mobile.core.common.BuddyRuntimeConfig
+import com.buddy.mobile.core.common.BuddyTraceBus
+import com.buddy.mobile.core.common.TraceCategory
 import com.buddy.mobile.feature.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +63,12 @@ class RobotAudioBridge @Inject constructor(
                                 runCatching {
                                     Log.i("RobotAudioBridge", "AUDIO_START phone_to_robot stream=$streamId")
                                 }
+                                BuddyTraceBus.record(
+                                    category = TraceCategory.AUDIO_SPK,
+                                    title = "ESP32 Speaker TX start",
+                                    detail = "stream=$streamId",
+                                    robotId = event.robotId
+                                )
                                 val startPayload = ProtocolSerializer.encodePayload(
                                     AudioStartPayload(
                                         streamId = streamId,
@@ -84,6 +94,12 @@ class RobotAudioBridge @Inject constructor(
                                             "AUDIO_END phone_to_robot stream=$streamId seq=${event.frame.sequence}"
                                         )
                                     }
+                                    BuddyTraceBus.record(
+                                        category = TraceCategory.AUDIO_SPK,
+                                        title = "ESP32 Speaker TX end",
+                                        detail = "stream=$streamId frames=${event.frame.sequence}",
+                                        robotId = event.robotId
+                                    )
                                     val endPayload = ProtocolSerializer.encodePayload(
                                         AudioEndPayload(streamId = streamId, reason = "completed")
                                     )
@@ -185,12 +201,14 @@ class RobotAudioBridge @Inject constructor(
         val sink = session?.preferredAudioSink
             ?.let { runCatching { AudioSink.valueOf(it) }.getOrNull() }
             ?: settings.defaultAudioSink
+        val langTag = BuddyRuntimeConfig.prefs.value.language.tag
         audioPipeline.configureRouting(
             AudioRoutingConfig(
                 robotId = robotId,
                 source = source,
                 sink = sink,
-                allowCloudAudioStreaming = settings.streamRawAudioToCloud
+                allowCloudAudioStreaming = settings.streamRawAudioToCloud,
+                format = AudioFormatConfig(languageTag = langTag)
             )
         )
     }

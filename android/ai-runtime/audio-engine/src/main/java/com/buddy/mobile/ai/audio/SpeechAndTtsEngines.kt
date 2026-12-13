@@ -12,7 +12,11 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.buddy.mobile.core.common.BuddyTraceBus
+import com.buddy.mobile.core.common.TraceCategory
+import com.buddy.mobile.core.common.TraceLevel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +51,7 @@ interface SpeechToTextEngine {
  */
 interface TextToSpeechEngine {
     val isSpeaking: StateFlow<Boolean>
+    fun setLanguageTag(languageTag: String) {}
     suspend fun synthesizeToPcm(text: String, format: AudioFormatConfig): Result<ByteArray>
     suspend fun speakLocally(text: String): Result<Unit>
     fun stop()
@@ -145,15 +150,27 @@ class AndroidSpeechToTextEngine @Inject constructor(
 
         val hasOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         val hasStandard = SpeechRecognizer.isRecognitionAvailable(context)
+        BuddyTraceBus.record(
+            category = TraceCategory.STT,
+            title = "Starting robot PCM transcription",
+            detail = "bytes=${pcm16Audio.size} lang=${format.languageTag} onDevice=$hasOnDevice standard=$hasStandard"
+        )
         if (!hasOnDevice && !hasStandard) {
             return Result.failure(IllegalStateException("No speech recognition service available on device"))
         }
 
         if (hasOnDevice) {
             val onDeviceResult = transcribeViaPipe(useOnDevice = true, pcm16Audio = pcm16Audio, format = format)
-            if (onDeviceResult.isSuccess || !hasStandard) {
+            val recognized = onDeviceResult.getOrNull().orEmpty()
+            if (recognized.isNotBlank() || !hasStandard) {
                 return onDeviceResult
             }
+            BuddyTraceBus.record(
+                category = TraceCategory.STT,
+                title = "Retrying STT with platform recognizer",
+                detail = "On-device returned '${onDeviceResult.exceptionOrNull()?.message ?: "empty"}' for ${format.languageTag}",
+                level = TraceLevel.WARN
+            )
         }
         return transcribeViaPipe(useOnDevice = false, pcm16Audio = pcm16Audio, format = format)
     }
@@ -169,12 +186,20 @@ class AndroidSpeechToTextEngine @Inject constructor(
         val readPfd = pipe[0]
         val writePfd = pipe[1]
 
-        // Stream PCM bytes + 400ms trailing silence asynchronously so large utterances do not block pipe buffer.
+        // Stream PCM chunks gently + 600ms trailing silence asynchronously so Android SpeechRecognizer pipe never overflows.
         val writerJob = ioScope.launch {
             runCatching {
                 ParcelFileDescriptor.AutoCloseOutputStream(writePfd).use { out ->
-                    out.write(pcm16Audio)
-                    val trailingSilenceBytes = (format.sampleRateHz * format.channels * 2 * 400) / 1000
+                    var offset = 0
+                    val chunkSize = 3200 // 100ms at 16kHz PCM16
+                    while (offset < pcm16Audio.size) {
+                        val end = minOf(offset + chunkSize, pcm16Audio.size)
+                        out.write(pcm16Audio, offset, end - offset)
+                        out.flush()
+                        offset = end
+                        if (offset < pcm16Audio.size) delay(15L)
+                    }
+                    val trailingSilenceBytes = (format.sampleRateHz * format.channels * 2 * 600) / 1000
                     out.write(ByteArray(trailingSilenceBytes))
                     out.flush()
                 }
@@ -238,7 +263,9 @@ class AndroidSpeechToTextEngine @Inject constructor(
                                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                             )
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                            val langTag = format.languageTag.ifBlank { Locale.getDefault().toLanguageTag() }
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
                             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -281,6 +308,33 @@ class AndroidTextToSpeechEngine @Inject constructor(
     private val lock = Any()
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var initDeferred: CompletableDeferred<Boolean>? = null
+    @Volatile private var preferredLanguageTag: String = "en-US"
+
+    override fun setLanguageTag(languageTag: String) {
+        if (languageTag.isNotBlank()) {
+            preferredLanguageTag = languageTag
+            tts?.let { applyTtsLocale(it, languageTag) }
+        }
+    }
+
+    private fun resolveLocale(tag: String): Locale = when {
+        tag.startsWith("ta", ignoreCase = true) -> Locale("ta", "IN")
+        else -> Locale.US
+    }
+
+    private fun applyTtsLocale(instance: TextToSpeech, languageTag: String) {
+        val locale = resolveLocale(languageTag)
+        val availability = runCatching { instance.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (availability == TextToSpeech.LANG_MISSING_DATA || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
+            BuddyTraceBus.record(
+                category = TraceCategory.TTS,
+                title = "TTS locale unavailable: ${locale.toLanguageTag()}",
+                detail = "code=$availability — falling back cleanly",
+                level = TraceLevel.WARN
+            )
+            runCatching { instance.language = Locale.US }
+        }
+    }
 
     private suspend fun ensureInitialized(): Result<TextToSpeech> {
         tts?.let { existing ->
@@ -302,7 +356,7 @@ class AndroidTextToSpeechEngine @Inject constructor(
                     tts = TextToSpeech(context) { status ->
                         val ok = status == TextToSpeech.SUCCESS
                         if (ok) {
-                            tts?.language = Locale.US
+                            tts?.let { applyTtsLocale(it, preferredLanguageTag) }
                         } else {
                             synchronized(lock) {
                                 tts = null
@@ -328,6 +382,7 @@ class AndroidTextToSpeechEngine @Inject constructor(
     override suspend fun speakLocally(text: String): Result<Unit> {
         if (text.isBlank()) return Result.success(Unit)
         val instance = ensureInitialized().getOrElse { return Result.failure(it) }
+        applyTtsLocale(instance, preferredLanguageTag)
         val utteranceId = UUID.randomUUID().toString()
 
         return suspendCancellableCoroutine { cont ->
@@ -388,6 +443,8 @@ class AndroidTextToSpeechEngine @Inject constructor(
     override suspend fun synthesizeToPcm(text: String, format: AudioFormatConfig): Result<ByteArray> {
         if (text.isBlank()) return Result.success(ByteArray(0))
         val instance = ensureInitialized().getOrElse { return Result.failure(it) }
+        val langTag = format.languageTag.ifBlank { preferredLanguageTag }
+        applyTtsLocale(instance, langTag)
         val utteranceId = UUID.randomUUID().toString()
         val tempFile = File.createTempFile("buddy_tts_", ".wav", context.cacheDir)
 
@@ -463,9 +520,14 @@ class AndroidTextToSpeechEngine @Inject constructor(
                 runCatching {
                     Log.i(
                         "AndroidTtsEngine",
-                        "Synthesized WAV=${wavBytes.size}B -> PCM=${pcm.size}B (${format.sampleRateHz}Hz ch=${format.channels})"
+                        "Synthesized WAV=${wavBytes.size}B -> PCM=${pcm.size}B (${format.sampleRateHz}Hz ch=${format.channels} lang=$langTag)"
                     )
                 }
+                BuddyTraceBus.record(
+                    category = TraceCategory.TTS,
+                    title = "TTS synthesized PCM for ESP32",
+                    detail = "lang=$langTag wav=${wavBytes.size}B pcm=${pcm.size}B"
+                )
                 pcm
             }
         } finally {

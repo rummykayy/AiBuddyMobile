@@ -9,7 +9,11 @@ import com.buddy.mobile.ai.conversation.ConversationInput
 import com.buddy.mobile.ai.conversation.ConversationRouter
 import com.buddy.mobile.ai.conversation.RobotManager
 import com.buddy.mobile.ai.conversation.RobotSessionState
+import com.buddy.mobile.core.common.BuddyLanguage
 import com.buddy.mobile.core.common.BuddyLimits
+import com.buddy.mobile.core.common.BuddyRuntimeConfig
+import com.buddy.mobile.core.common.BuddyTraceBus
+import com.buddy.mobile.core.common.BuddyTraceEvent
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -17,6 +21,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import javax.inject.Inject
 
 data class DashboardUiState(
@@ -25,6 +32,12 @@ data class DashboardUiState(
     val maxRobots: Int = BuddyLimits.MAX_PAIRED_ROBOTS,
     val audioState: AudioPipelineState = AudioPipelineState.IDLE,
     val activeAudioRouting: AudioRoutingConfig? = null,
+    val language: BuddyLanguage = BuddyLanguage.ENGLISH,
+    val webGroundingEnabled: Boolean = true,
+    val laptopTraceUrl: String = "",
+    val recentTraceCount: Int = 0,
+    val latestTrace: BuddyTraceEvent? = null,
+    val currentDateLabel: String = "",
     val statusBanner: String? = null
 )
 
@@ -37,7 +50,7 @@ class DashboardViewModel @Inject constructor(
 
     private val statusBanner = MutableStateFlow<String?>(null)
 
-    val uiState: StateFlow<DashboardUiState> = combine(
+    private val baseFlow = combine(
         robotManager.robots,
         robotManager.activeRobotId,
         audioPipeline.state,
@@ -51,11 +64,38 @@ class DashboardViewModel @Inject constructor(
             activeAudioRouting = routing,
             statusBanner = banner
         )
+    }
+
+    val uiState: StateFlow<DashboardUiState> = combine(
+        baseFlow,
+        BuddyRuntimeConfig.prefs,
+        BuddyTraceBus.history
+    ) { base, prefs, traces ->
+        val dateStr = ZonedDateTime.now()
+            .format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.ENGLISH))
+        base.copy(
+            language = prefs.language,
+            webGroundingEnabled = prefs.enableWebSearchGrounding,
+            laptopTraceUrl = if (prefs.enableLaptopTraceStream) prefs.laptopTraceUrl else "Paused",
+            recentTraceCount = traces.size,
+            latestTrace = traces.lastOrNull(),
+            currentDateLabel = dateStr
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DashboardUiState()
     )
+
+    fun toggleLanguage() {
+        val next = if (BuddyRuntimeConfig.prefs.value.language == BuddyLanguage.ENGLISH) {
+            BuddyLanguage.TAMIL
+        } else {
+            BuddyLanguage.ENGLISH
+        }
+        BuddyRuntimeConfig.update { it.copy(language = next) }
+        statusBanner.value = "Voice & AI language switched to ${next.displayName} (${next.nativeName})"
+    }
 
     fun selectActiveRobot(robotId: String) {
         robotManager.selectActiveRobot(robotId).fold(

@@ -27,9 +27,9 @@ interface VoiceActivityDetector {
  * Lightweight deterministic PCM-16 RMS energy VAD with hysteresis (start confirmation + hangover).
  */
 class EnergyFrameVadDetector(
-    private val speechRmsThreshold: Double = 250.0,
+    private val speechRmsThreshold: Double = 220.0,
     private val startTriggerFrames: Int = 2,
-    private val hangoverSilenceFrames: Int = 12
+    private val hangoverSilenceFrames: Int = 25
 ) : VoiceActivityDetector {
     init {
         require(speechRmsThreshold > 0.0) { "speechRmsThreshold must be positive" }

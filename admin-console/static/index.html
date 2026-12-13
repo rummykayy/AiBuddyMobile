@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Buddy AI — ESP32 & Mobile Telemetry Admin Console</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #17233b;
+      --border: #253451;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --cyan: #00d4ff;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --crimson: #ef4444;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top right, #10203a 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      min-height: 100vh;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      backdrop-filter: blur(10px);
+      background: rgba(7, 11, 20, 0.9);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 12px var(--emerald);
+    }
+    .dot.offline { background: var(--crimson); box-shadow: 0 0 10px var(--crimson); }
+    h1 { font-size: 18px; margin: 0; letter-spacing: -0.2px; }
+    .sub { font-size: 12px; color: var(--cyan); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input, button {
+      font: inherit;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 7px 11px;
+      font-size: 13px;
+    }
+    button { cursor: pointer; font-weight: 600; transition: 0.15s; }
+    button:hover { border-color: var(--cyan); }
+    button.primary { background: #07445e; border-color: var(--cyan); color: #d6f5ff; }
+    button.accent { background: #064e3b; border-color: var(--emerald); color: #d1fae5; }
+    button.danger { background: #451014; border-color: var(--crimson); color: #fee2e2; }
+    main { max-width: 1440px; margin: 0 auto; padding: 18px 20px 40px; display: grid; gap: 16px; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 15px;
+    }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+    .kpi-val { font-size: 17px; font-weight: 700; margin-top: 5px; word-break: break-word; }
+    .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .filters {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px;
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); cursor: pointer;
+    }
+    .chip.active { background: #07445e; border-color: var(--cyan); color: #d6f5ff; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.8fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-height: 460px;
+    }
+    .panel-hdr {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--cyan);
+    }
+    .trace-list {
+      overflow-y: auto;
+      max-height: 620px;
+      font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+      font-size: 12px;
+    }
+    .trace-row {
+      display: grid;
+      grid-template-columns: 88px 86px 64px 1fr;
+      gap: 8px;
+      padding: 9px 12px;
+      border-bottom: 1px solid rgba(37, 52, 81, 0.5);
+      cursor: pointer;
+      align-items: start;
+    }
+    .trace-row:hover, .trace-row.selected { background: rgba(0, 212, 255, 0.08); }
+    .badge {
+      display: inline-block; padding: 2px 7px; border-radius: 999px;
+      font-size: 10px; font-weight: 700; text-align: center;
+    }
+    .cat-WS { background: #063b52; color: #7dd3fc; }
+    .cat-BLE { background: #2e1f5e; color: #ddd6fe; }
+    .cat-AUDIO_MIC { background: #064e3b; color: #6ee7b7; }
+    .cat-AUDIO_SPK { background: #07445e; color: #67e8f9; }
+    .cat-STT { background: #3b2f0b; color: #fde68a; }
+    .cat-TTS { background: #31215e; color: #c4b5fd; }
+    .cat-AI_WEB { background: #0f3f4c; color: #5eead4; }
+    .cat-CMD { background: #3f1d2b; color: #fda4af; }
+    .cat-SYSTEM { background: #1e293b; color: #cbd5e1; }
+    .lvl-INFO { color: var(--emerald); }
+    .lvl-WARN { color: var(--amber); font-weight: 700; }
+    .lvl-ERROR { color: var(--crimson); font-weight: 700; }
+    .lvl-DEBUG { color: var(--muted); }
+    .detail-box {
+      padding: 14px;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.5;
+      color: #cbd5e1;
+      overflow-y: auto;
+      max-height: 620px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div id="connDot" class="dot"></div>
+      <div>
+        <h1>Buddy AI — ESP32-S3 & Phone Trace Console</h1>
+        <div class="sub">Real-time transactions, Audio/STT/TTS spans, Web Grounding & Hardware Diagnostics</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <input id="espHost" value="192.168.18.163" size="14" title="ESP32 IP" />
+      <input id="espPort" value="8765" size="5" title="ESP32 Port" />
+      <button class="primary" onclick="probeEsp32(false)">Probe ESP32 WS</button>
+      <button class="accent" onclick="probeEsp32(true)">Test ESP32 Speaker</button>
+      <button id="pauseBtn" onclick="togglePause()">Pause</button>
+      <button onclick="exportJsonl()">Export JSONL</button>
+      <button class="danger" onclick="clearTraces()">Clear</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpis">
+      <div class="kpi">
+        <div class="kpi-label">Phone &lt;-&gt; ESP32 Link</div>
+        <div id="kWs" class="kpi-val">—</div>
+        <div id="kBle" class="kpi-sub">BLE: —</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Active Robot & Signal</div>
+        <div id="kRobot" class="kpi-val">—</div>
+        <div id="kSignal" class="kpi-sub">RSSI: —</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Audio Routing</div>
+        <div id="kAudioState" class="kpi-val">—</div>
+        <div id="kAudioRoute" class="kpi-sub">—</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">AI Model & Grounding</div>
+        <div id="kModel" class="kpi-val">—</div>
+        <div id="kLang" class="kpi-sub">Lang: —</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Trace Counters</div>
+        <div id="kTotal" class="kpi-val">0</div>
+        <div id="kErr" class="kpi-sub">Errors: 0</div>
+      </div>
+    </section>
+
+    <section class="filters">
+      <div class="chips" id="catChips"></div>
+      <div class="toolbar">
+        <div class="chips" id="lvlChips"></div>
+        <input id="searchBox" placeholder="Search trace text / robot / error..." size="26" oninput="render()" />
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="panel">
+        <div class="panel-hdr">
+          <span>Live Transaction & Event Timeline</span>
+          <span id="shownCount">0 shown</span>
+        </div>
+        <div id="traceList" class="trace-list"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-hdr">
+          <span>Selected Trace & Payload Inspector</span>
+          <span id="phoneSeen" style="color: var(--muted); font-weight: 400;">Waiting for phone...</span>
+        </div>
+        <div id="detailBox" class="detail-box">Click any transaction row on the left to inspect its payload, timestamps, audio bytes, web grounding sources, or error trace.</div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const CATS = ['ALL', 'WS', 'BLE', 'AUDIO_MIC', 'AUDIO_SPK', 'STT', 'TTS', 'AI_WEB', 'CMD', 'SYSTEM'];
+    const LVLS = ['ALL', 'INFO', 'WARN', 'ERROR', 'DEBUG'];
+    let activeCat = 'ALL';
+    let activeLvl = 'ALL';
+    let paused = false;
+    let traces = [];
+    let snapshot = {};
+    let selectedId = null;
+
+    function buildChips() {
+      document.getElementById('catChips').innerHTML = CATS.map(c =>
+        `<span class="chip ${c === activeCat ? 'active' : ''}" onclick="activeCat='${c}';buildChips();render();">${c}</span>`
+      ).join('');
+      document.getElementById('lvlChips').innerHTML = LVLS.map(l =>
+        `<span class="chip ${l === activeLvl ? 'active' : ''}" onclick="activeLvl='${l}';buildChips();render();">${l}</span>`
+      ).join('');
+    }
+
+    function fmtTime(ms) {
+      if (!ms) return '—';
+      const d = new Date(ms);
+      return d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    function renderSnapshot() {
+      document.getElementById('kWs').textContent = 'WS: ' + (snapshot.ws_state || 'WAITING');
+      document.getElementById('kBle').textContent = 'BLE: ' + (snapshot.ble_state || '—');
+      document.getElementById('kRobot').textContent = snapshot.active_robot_id || 'No active robot';
+      const probeHeap = snapshot.last_probe?.payload?.free_heap_bytes;
+      document.getElementById('kSignal').textContent = `RSSI: ${snapshot.robot_wifi_rssi ?? '—'} dBm | Heap: ${probeHeap ?? '—'}`;
+      document.getElementById('kAudioState').textContent = snapshot.audio_state || 'IDLE';
+      document.getElementById('kAudioRoute').textContent = `${snapshot.audio_source || '—'} -> ${snapshot.audio_sink || '—'}`;
+      document.getElementById('kModel').textContent = snapshot.active_model || 'none';
+      document.getElementById('kLang').textContent = `Lang: ${snapshot.language || 'en-US'} | Web: ${snapshot.web_grounding ? 'ON' : 'OFF'}`;
+      const errs = traces.filter(t => t.level === 'ERROR' || t.level === 'WARN').length;
+      document.getElementById('kTotal').textContent = String(traces.length);
+      document.getElementById('kErr').textContent = `Warnings/Errors: ${errs}`;
+      if (snapshot.last_phone_seen_ms) {
+        document.getElementById('phoneSeen').textContent = 'Last phone sync: ' + fmtTime(snapshot.last_phone_seen_ms);
+      }
+    }
+
+    function render() {
+      renderSnapshot();
+      const q = document.getElementById('searchBox').value.trim().toLowerCase();
+      const filtered = traces.filter(t => {
+        if (activeCat !== 'ALL' && t.category !== activeCat) return false;
+        if (activeLvl !== 'ALL' && t.level !== activeLvl) return false;
+        if (q && !(t.title + ' ' + t.detail + ' ' + (t.robot_id || '')).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      document.getElementById('shownCount').textContent = `${filtered.length} shown`;
+      const container = document.getElementById('traceList');
+      container.innerHTML = filtered.slice().reverse().slice(0, 300).map(t => `
+        <div class="trace-row ${t.id === selectedId ? 'selected' : ''}" onclick="selectTrace('${escapeHtml(t.id)}')">
+          <span style="color:var(--muted)">${fmtTime(t.timestamp_ms)}</span>
+          <span class="badge cat-${escapeHtml(t.category)}">${escapeHtml(t.category)}</span>
+          <span class="lvl-${escapeHtml(t.level)}">${escapeHtml(t.level)}</span>
+          <div>
+            <div style="font-weight:600;color:var(--text)">${escapeHtml(t.title)}</div>
+            <div style="color:var(--muted)">${escapeHtml(t.detail)}</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function selectTrace(id) {
+      selectedId = id;
+      const item = traces.find(t => t.id === id);
+      if (item) {
+        document.getElementById('detailBox').textContent = JSON.stringify(item, null, 2);
+      }
+      render();
+    }
+
+    function togglePause() {
+      paused = !paused;
+      document.getElementById('pauseBtn').textContent = paused ? 'Resume' : 'Pause';
+    }
+
+    async function clearTraces() {
+      await fetch('/api/clear', { method: 'POST' });
+      traces = [];
+      render();
+    }
+
+    function exportJsonl() {
+      const blob = new Blob([traces.map(t => JSON.stringify(t)).join('\n')], { type: 'application/x-ndjson' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `buddy-traces-${Date.now()}.jsonl`;
+      a.click();
+    }
+
+    async function probeEsp32(tone) {
+      const host = document.getElementById('espHost').value.trim();
+      const port = Number(document.getElementById('espPort').value.trim()) || 8765;
+      const res = await fetch('/api/esp32/probe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host, port, tone })
+      });
+      const json = await res.json();
+      document.getElementById('detailBox').textContent = JSON.stringify(json, null, 2);
+    }
+
+    buildChips();
+    const es = new EventSource('/api/stream');
+    es.onopen = () => document.getElementById('connDot').classList.remove('offline');
+    es.onerror = () => document.getElementById('connDot').classList.add('offline');
+    es.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.init) {
+        traces = msg.init.traces || [];
+        snapshot = msg.init.snapshot || {};
+        if (msg.init.esp_host) document.getElementById('espHost').value = msg.init.esp_host;
+        if (msg.init.esp_port) document.getElementById('espPort').value = msg.init.esp_port;
+        render();
+        return;
+      }
+      if (msg.cleared) {
+        traces = [];
+        snapshot = msg.snapshot || snapshot;
+        render();
+        return;
+      }
+      if (!paused) {
+        if (Array.isArray(msg.events)) {
+          traces.push(...msg.events);
+          if (traces.length > 1000) traces = traces.slice(-1000);
+        }
+        if (msg.snapshot) snapshot = msg.snapshot;
+        render();
+      }
+    };
+  </script>
+</body>
+</html>

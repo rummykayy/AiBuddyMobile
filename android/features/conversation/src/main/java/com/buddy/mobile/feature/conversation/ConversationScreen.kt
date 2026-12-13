@@ -87,6 +87,7 @@ import com.buddy.mobile.ai.audio.AudioSink
 import com.buddy.mobile.ai.audio.AudioSource
 import com.buddy.mobile.ai.conversation.TurnRole
 import com.buddy.mobile.core.common.AiExecutionMode
+import com.buddy.mobile.core.common.BuddyLanguage
 import java.util.Locale
 
 private val AmberContainer = Color(0xFF452707)
@@ -116,6 +117,7 @@ fun ConversationRoute(
         onVoiceTranscript = viewModel::onVoiceTranscript,
         onMicError = viewModel::onMicError,
         onToggleRobotMic = viewModel::toggleRobotMicListening,
+        onToggleLanguage = viewModel::toggleLanguage,
         modifier = modifier
     )
 }
@@ -139,6 +141,7 @@ fun ConversationScreen(
     onVoiceTranscript: (String) -> Unit,
     onMicError: (String) -> Unit,
     onToggleRobotMic: () -> Unit,
+    onToggleLanguage: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -230,7 +233,9 @@ fun ConversationScreen(
             latestOnMicListeningChanged(true)
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                val langTag = state.language.tag
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
@@ -322,6 +327,26 @@ fun ConversationScreen(
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                 )
+                                Surface(
+                                    onClick = onToggleLanguage,
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = if (state.language == BuddyLanguage.TAMIL) "தமிழ் (ta-IN)" else "EN (en-US)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                if (state.webGroundingEnabled) {
+                                    ModeBadge(
+                                        label = "Web + Date",
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                             }
                         }
 
@@ -613,13 +638,32 @@ fun ConversationScreen(
                                 )
                                 Text(
                                     text = if (state.isWebSocketConnected) {
-                                        "Tap the microphone button below to speak via ${if (state.audioSource == AudioSource.ROBOT_MIC_WIFI) "Robot Mic" else "Phone Mic"}, or type a message."
+                                        "Tap the microphone button below to speak via ${if (state.audioSource == AudioSource.ROBOT_MIC_WIFI) "Robot Mic" else "Phone Mic"}, or type a message in English or Tamil."
                                     } else {
                                         "Tap the microphone button below to talk using your phone mic, type a message, or pair your ESP32-S3-Mini in the Pairing tab."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val suggestions = if (state.language == BuddyLanguage.TAMIL) {
+                                        listOf("இன்று என்ன தேதி?", "வானிலை எப்படி உள்ளது?", "வணக்கம் Buddy")
+                                    } else {
+                                        listOf("What is today's date?", "Weather in Chennai", "Who won the latest cricket match?")
+                                    }
+                                    suggestions.forEach { sample ->
+                                        AssistChip(
+                                            onClick = {
+                                                onDraftChange(sample)
+                                                onSend()
+                                            },
+                                            label = { Text(sample) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
