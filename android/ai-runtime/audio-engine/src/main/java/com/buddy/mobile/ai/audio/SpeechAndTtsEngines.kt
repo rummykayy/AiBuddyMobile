@@ -302,6 +302,12 @@ class AndroidSpeechToTextEngine @Inject constructor(
                                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                                 ) {
                                     cont.resume(Result.success(""))
+                                } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                    cont.resume(
+                                        Result.failure(
+                                            IllegalStateException("Allow Microphone permission in Talk to transcribe voice")
+                                        )
+                                    )
                                 } else {
                                     cont.resume(
                                         Result.failure(

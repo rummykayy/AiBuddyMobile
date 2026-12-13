@@ -266,13 +266,25 @@ fun ConversationScreen(
         }
     }
 
+    var startPhoneMicAfterGrant by remember { mutableStateOf(false) }
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        val shouldStartPhoneMic = startPhoneMicAfterGrant
+        startPhoneMicAfterGrant = false
         if (granted) {
-            startPhoneSpeechRecognition()
+            if (shouldStartPhoneMic) startPhoneSpeechRecognition()
         } else {
-            latestOnMicError("Microphone permission denied")
+            latestOnMicError("Microphone permission denied — allow in App Settings to enable voice STT")
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            startPhoneMicAfterGrant = false
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -812,20 +824,20 @@ fun ConversationScreen(
                     ) {
                         FilledIconButton(
                             onClick = {
-                                if (useRobotMic) {
+                                val hasRecordPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (!hasRecordPerm) {
+                                    startPhoneMicAfterGrant = !useRobotMic
+                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                } else if (useRobotMic) {
                                     onToggleRobotMic()
                                 } else if (state.isMicListening) {
                                     runCatching { speechRecognizer?.stopListening() }
                                     onMicListeningChanged(false)
-                                } else if (
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    startPhoneSpeechRecognition()
                                 } else {
-                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    startPhoneSpeechRecognition()
                                 }
                             },
                             enabled = !state.isRouting,
