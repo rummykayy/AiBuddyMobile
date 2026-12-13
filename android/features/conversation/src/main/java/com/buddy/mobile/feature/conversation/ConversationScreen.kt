@@ -88,6 +88,9 @@ import com.buddy.mobile.ai.audio.AudioSource
 import com.buddy.mobile.ai.conversation.TurnRole
 import com.buddy.mobile.core.common.AiExecutionMode
 import com.buddy.mobile.core.common.BuddyLanguage
+import com.buddy.mobile.core.common.BuddyTraceBus
+import com.buddy.mobile.core.common.TraceCategory
+import com.buddy.mobile.core.common.TraceLevel
 import java.util.Locale
 
 private val AmberContainer = Color(0xFF452707)
@@ -156,12 +159,12 @@ fun ConversationScreen(
     val speechRecognizer = remember(context) {
         runCatching {
             when {
+                SpeechRecognizer.isRecognitionAvailable(context) ->
+                    SpeechRecognizer.createSpeechRecognizer(context)
+
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     SpeechRecognizer.isOnDeviceRecognitionAvailable(context) ->
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-
-                SpeechRecognizer.isRecognitionAvailable(context) ->
-                    SpeechRecognizer.createSpeechRecognizer(context)
 
                 else -> null
             }
@@ -170,8 +173,12 @@ fun ConversationScreen(
 
     DisposableEffect(speechRecognizer) {
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = Unit
+            override fun onReadyForSpeech(params: Bundle?) {
+                BuddyTraceBus.record(TraceCategory.STT, "Phone Mic Ready")
+            }
+            override fun onBeginningOfSpeech() {
+                BuddyTraceBus.record(TraceCategory.STT, "Phone Mic Speech Start")
+            }
             override fun onRmsChanged(rmsdB: Float) = Unit
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() {
@@ -194,10 +201,16 @@ fun ConversationScreen(
                     ?.firstOrNull()
                     ?.trim()
                     .orEmpty()
+                BuddyTraceBus.record(
+                    category = TraceCategory.STT,
+                    title = if (text.isNotEmpty()) "Phone Mic Recognized" else "Phone Mic Empty",
+                    detail = "text=\"$text\"",
+                    level = if (text.isNotEmpty()) TraceLevel.INFO else TraceLevel.WARN
+                )
                 if (text.isNotEmpty()) {
                     latestOnVoiceTranscript(text)
                 } else {
-                    latestOnMicListeningChanged(false)
+                    latestOnMicError("Didn't catch speech on Phone Mic — try again")
                 }
             }
 
@@ -208,12 +221,18 @@ fun ConversationScreen(
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition network error"
-                    SpeechRecognizer.ERROR_NO_MATCH -> "No speech recognized — try again"
+                    SpeechRecognizer.ERROR_NO_MATCH -> "No speech recognized — try speaking closer"
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy"
                     SpeechRecognizer.ERROR_SERVER -> "Speech recognition server error"
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Speech timeout — try speaking closer"
                     else -> "Speech recognition failed ($error)"
                 }
+                BuddyTraceBus.record(
+                    category = TraceCategory.STT,
+                    title = "Phone Mic Error code=$error",
+                    detail = message,
+                    level = TraceLevel.WARN
+                )
                 latestOnMicError(message)
             }
 

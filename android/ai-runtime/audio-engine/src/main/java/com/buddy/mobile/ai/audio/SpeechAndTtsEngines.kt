@@ -149,36 +149,27 @@ class AndroidSpeechToTextEngine @Inject constructor(
             )
         }
 
+        val hasStandard = SpeechRecognizer.isRecognitionAvailable(context)
         val hasOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context) &&
             !unsupportedOnDeviceTags.contains(format.languageTag)
-        val hasStandard = SpeechRecognizer.isRecognitionAvailable(context)
         BuddyTraceBus.record(
             category = TraceCategory.STT,
             title = "Starting robot PCM transcription",
-            detail = "bytes=${pcm16Audio.size} lang=${format.languageTag} onDevice=$hasOnDevice standard=$hasStandard"
+            detail = "bytes=${pcm16Audio.size} lang=${format.languageTag} standard=$hasStandard onDevice=$hasOnDevice"
         )
         if (!hasOnDevice && !hasStandard) {
             return Result.failure(IllegalStateException("No speech recognition service available on device"))
         }
 
-        if (hasOnDevice) {
-            val onDeviceResult = transcribeViaPipe(useOnDevice = true, pcm16Audio = pcm16Audio, format = format)
-            val recognized = onDeviceResult.getOrNull().orEmpty()
-            if (recognized.isNotBlank() || !hasStandard) {
-                return onDeviceResult
+        // Prefer platform recognizer first (supports both en-US & ta-IN reliably; avoids onDevice code=13)
+        if (hasStandard) {
+            val stdResult = transcribeViaPipe(useOnDevice = false, pcm16Audio = pcm16Audio, format = format)
+            val recognized = stdResult.getOrNull().orEmpty()
+            if (recognized.isNotBlank() || !hasOnDevice) {
+                return stdResult
             }
-            val errMsg = onDeviceResult.exceptionOrNull()?.message.orEmpty()
-            if (errMsg.contains("code=13") || errMsg.contains("code=12")) {
-                unsupportedOnDeviceTags.add(format.languageTag)
-            }
-            BuddyTraceBus.record(
-                category = TraceCategory.STT,
-                title = "Retrying STT with platform recognizer",
-                detail = "On-device returned '${onDeviceResult.exceptionOrNull()?.message ?: "empty"}' for ${format.languageTag}",
-                level = TraceLevel.WARN
-            )
         }
-        return transcribeViaPipe(useOnDevice = false, pcm16Audio = pcm16Audio, format = format)
+        return transcribeViaPipe(useOnDevice = true, pcm16Audio = pcm16Audio, format = format)
     }
 
     private suspend fun transcribeViaPipe(
@@ -192,10 +183,15 @@ class AndroidSpeechToTextEngine @Inject constructor(
         val readPfd = pipe[0]
         val writePfd = pipe[1]
 
-        // Stream PCM chunks gently + 600ms trailing silence asynchronously so Android SpeechRecognizer pipe never overflows.
+        // Wait until recognizer is ready, then stream 200ms leading silence + PCM + 700ms trailing silence at ~2.5x real time.
+        val readySignal = CompletableDeferred<Unit>()
         val writerJob = ioScope.launch {
             runCatching {
+                withTimeoutOrNull(800L) { readySignal.await() }
                 ParcelFileDescriptor.AutoCloseOutputStream(writePfd).use { out ->
+                    val bytesPerMs = (format.sampleRateHz * format.channels * 2) / 1000
+                    out.write(ByteArray(bytesPerMs * 200))
+                    out.flush()
                     var offset = 0
                     val chunkSize = 3200 // 100ms at 16kHz PCM16
                     while (offset < pcm16Audio.size) {
@@ -203,10 +199,9 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         out.write(pcm16Audio, offset, end - offset)
                         out.flush()
                         offset = end
-                        if (offset < pcm16Audio.size) delay(15L)
+                        if (offset < pcm16Audio.size) delay(35L)
                     }
-                    val trailingSilenceBytes = (format.sampleRateHz * format.channels * 2 * 600) / 1000
-                    out.write(ByteArray(trailingSilenceBytes))
+                    out.write(ByteArray(bytesPerMs * 700))
                     out.flush()
                 }
             }.onFailure {
@@ -229,6 +224,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         val engineTag = if (useOnDevice) "onDevice" else "platform"
                         created.setRecognitionListener(object : RecognitionListener {
                             override fun onReadyForSpeech(params: Bundle?) {
+                                if (!readySignal.isCompleted) readySignal.complete(Unit)
                                 BuddyTraceBus.record(
                                     category = TraceCategory.STT,
                                     title = "STT Ready ($engineTag)",
