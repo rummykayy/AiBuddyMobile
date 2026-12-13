@@ -139,13 +139,15 @@ class LiveWebGrounder @Inject constructor(
 
     private fun isCasualChat(query: String): Boolean {
         val norm = query.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        val stripped = norm.removePrefix("hi ").removePrefix("hello ").removePrefix("hey ").trim()
         val casualExact = setOf(
             "hi", "hello", "hey", "hi there", "hello buddy", "hi buddy", "hey buddy",
-            "how are you", "how are u", "good morning", "good afternoon", "good evening", "good night",
+            "how are you", "how are u", "how are you doing", "how r u", "are you there",
+            "good morning", "good afternoon", "good evening", "good night",
             "thanks", "thank you", "ok", "okay", "bye", "goodbye",
             "talk in tamil", "speak in tamil", "speak tamil", "tamil please"
         )
-        if (norm in casualExact) return true
+        if (norm in casualExact || stripped in casualExact) return true
         val tamilNorm = query.trim()
         return tamilNorm == "வணக்கம்" || tamilNorm == "நன்றி" || tamilNorm == "தமிழ்"
     }

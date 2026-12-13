@@ -270,11 +270,23 @@ object AppRuntimeModule {
             if (!grounding.webFacts.isNullOrBlank()) {
                 return Result.success(grounding.webFacts)
             }
-            val linkState = webSocketClient.connectionState.value
-            val msg = if (prefs.language == BuddyLanguage.TAMIL) {
-                "${grounding.currentDateTimeLine}. ESP32-S3 தயார் நிலையில் உள்ளது (இணைப்பு=${linkState.name})."
-            } else {
-                "ESP32-S3 ready for $robotId (link=${linkState.name}; ${grounding.currentDateTimeLine}; local phone GGUF still loading)."
+            if (!grounding.webFacts.isNullOrBlank()) {
+                return Result.success(grounding.webFacts)
+            }
+            val lower = prompt.lowercase()
+            val msg = when {
+                lower.contains("good morning") ->
+                    if (prefs.language == BuddyLanguage.TAMIL) "காலை வணக்கம்! நான் Buddy. எப்படி உதவலாம்?" else "Good morning! I'm Buddy, how can I help you today?"
+                lower.contains("good afternoon") ->
+                    if (prefs.language == BuddyLanguage.TAMIL) "மதிய வணக்கம்! நான் Buddy." else "Good afternoon! I'm Buddy, ready to help."
+                lower.contains("good evening") ->
+                    if (prefs.language == BuddyLanguage.TAMIL) "மாலை வணக்கம்! நான் Buddy." else "Good evening! I'm Buddy, ready to assist."
+                lower.contains("how are you") || lower == "hi" || lower == "hello" || lower.startsWith("hi ") || lower.startsWith("hello ") ->
+                    if (prefs.language == BuddyLanguage.TAMIL) "வணக்கம்! நான் நலமாக இருக்கிறேன். உங்களுக்கு எப்படி உதவலாம்?" else "Hi! I'm doing great and ready to help. What would you like to ask?"
+                prefs.language == BuddyLanguage.TAMIL ->
+                    "நான் இப்போது பேசத் தயாராக உள்ளேன். உங்கள் கேள்வியைச் சொல்லுங்கள்."
+                else ->
+                    "Local AI model is warming up. Please activate Qwen in the Models tab or ask me today's date or weather."
             }
             return Result.success(msg)
         }
@@ -443,7 +455,29 @@ object AppRuntimeModule {
                 }.orEmpty()
             }.orEmpty()
 
-            val merged = (remoteManifests + debugLocal).distinctBy { it.fileName }
+            val builtInDefaults = listOf(
+                ModelManifest(
+                    modelId = "qwen2.5-0.5b-instruct-q4_k_m",
+                    displayName = "Qwen 2.5 0.5B Instruct",
+                    family = "Qwen",
+                    parameterSizeB = 0.5,
+                    quantization = "Q4_K_M",
+                    fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                    fileSizeBytes = 491_400_032L,
+                    sha256 = "",
+                    downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                    minRamMb = 3072,
+                    recommendedContextSize = 2048,
+                    maxContextCap = 2048,
+                    licenseId = "Apache-2.0",
+                    commercialAllowed = true,
+                    signatureAlgorithm = "BUILTIN_CATALOG",
+                    signatureBase64 = "builtin-catalog",
+                    keyId = "builtin",
+                    version = "2.5"
+                )
+            )
+            val merged = (remoteManifests + debugLocal + builtInDefaults).distinctBy { it.fileName }
             if (merged.isNotEmpty()) {
                 manifestsState.value = merged
                 val selection = modelSelector.selectModel(caps, merged)
@@ -460,8 +494,12 @@ object AppRuntimeModule {
             withContext(Dispatchers.IO) {
                 val manifest = manifestsState.value.firstOrNull { it.modelId == modelId }
                     ?: return@withContext Result.failure(IllegalArgumentException("Unknown model: $modelId"))
-                val urlRes = buddyCloudApi.getModelDownloadUrl(modelId)
-                val url = urlRes.getOrElse { return@withContext Result.failure(it) }.downloadUrl
+                val url = if (manifest.downloadUrl.startsWith("https://", ignoreCase = true)) {
+                    manifest.downloadUrl
+                } else {
+                    val urlRes = buddyCloudApi.getModelDownloadUrl(modelId)
+                    urlRes.getOrElse { return@withContext Result.failure(it) }.downloadUrl
+                }
                 val targetFile = File(internalModelsDir(), manifest.fileName)
                 val tmpFile = File(internalModelsDir(), "${manifest.fileName}.part")
                 runCatching {
