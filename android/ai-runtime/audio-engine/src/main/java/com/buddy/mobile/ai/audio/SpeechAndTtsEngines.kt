@@ -153,11 +153,6 @@ class AndroidSpeechToTextEngine @Inject constructor(
         val hasStandard = SpeechRecognizer.isRecognitionAvailable(context)
         val hasOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context) &&
             !unsupportedOnDeviceTags.contains(format.languageTag)
-        BuddyTraceBus.record(
-            category = TraceCategory.STT,
-            title = "Starting robot PCM transcription",
-            detail = "bytes=${pcm16Audio.size} lang=${format.languageTag} standard=$hasStandard onDevice=$hasOnDevice"
-        )
         if (!hasOnDevice && !hasStandard) {
             return Result.failure(IllegalStateException("No speech recognition service available on device"))
         }
@@ -213,13 +208,12 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         offset = end
                         delay(20L)
                     }
-                    repeat(60) { // 1200ms trailing silence
+                    repeat(35) { // 700ms trailing silence, then close pipe so SODA/Google finalizes immediately
                         if (recognitionFinished.isCompleted) return@use
                         out.write(ByteArray(frameBytes))
                         out.flush()
                         delay(20L)
                     }
-                    withTimeoutOrNull(2_500L) { recognitionFinished.await() }
                 }
             }.onFailure {
                 runCatching { writePfd.close() }
@@ -242,20 +236,8 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         created.setRecognitionListener(object : RecognitionListener {
                             override fun onReadyForSpeech(params: Bundle?) {
                                 if (!readySignal.isCompleted) readySignal.complete(Unit)
-                                BuddyTraceBus.record(
-                                    category = TraceCategory.STT,
-                                    title = "STT Ready ($engineTag)",
-                                    detail = "lang=${format.languageTag}",
-                                    level = TraceLevel.DEBUG
-                                )
                             }
-                            override fun onBeginningOfSpeech() {
-                                BuddyTraceBus.record(
-                                    category = TraceCategory.STT,
-                                    title = "STT Speech Detected ($engineTag)",
-                                    level = TraceLevel.DEBUG
-                                )
-                            }
+                            override fun onBeginningOfSpeech() = Unit
                             override fun onRmsChanged(rmsdB: Float) = Unit
                             override fun onBufferReceived(buffer: ByteArray?) = Unit
                             override fun onEndOfSpeech() = Unit
@@ -268,12 +250,6 @@ class AndroidSpeechToTextEngine @Inject constructor(
                                 if (partial.isNotBlank()) {
                                     lastPartial = partial
                                     capturedPartial.set(partial)
-                                    BuddyTraceBus.record(
-                                        category = TraceCategory.STT,
-                                        title = "STT Partial ($engineTag)",
-                                        detail = "\"$partial\"",
-                                        level = TraceLevel.DEBUG
-                                    )
                                 }
                             }
                             override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -296,17 +272,14 @@ class AndroidSpeechToTextEngine @Inject constructor(
                                 }
                                 val benignNoMatch = error == SpeechRecognizer.ERROR_NO_MATCH ||
                                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                                BuddyTraceBus.record(
-                                    category = TraceCategory.STT,
-                                    title = if (benignNoMatch) {
-                                        "STT No Match ($engineTag)"
-                                    } else {
-                                        "STT Callback Error ($engineTag)"
-                                    },
-                                    detail = "errorCode=$error lang=${format.languageTag} partial=\"$lastPartial\"" +
-                                        if (benignNoMatch) " (no recognizable speech in clip; not a fault)" else "",
-                                    level = if (benignNoMatch) TraceLevel.DEBUG else TraceLevel.ERROR
-                                )
+                                if (!benignNoMatch) {
+                                    BuddyTraceBus.record(
+                                        category = TraceCategory.STT,
+                                        title = "STT Callback Error ($engineTag)",
+                                        detail = "errorCode=$error lang=${format.languageTag} partial=\"$lastPartial\"",
+                                        level = TraceLevel.ERROR
+                                    )
+                                }
                                 if (!cont.isActive) return
                                 if (lastPartial.isNotBlank()) {
                                     cont.resume(Result.success(lastPartial))
@@ -345,6 +318,9 @@ class AndroidSpeechToTextEngine @Inject constructor(
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
                             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                            if (!useOnDevice) {
+                                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                            }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readPfd)
                                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, format.channels)

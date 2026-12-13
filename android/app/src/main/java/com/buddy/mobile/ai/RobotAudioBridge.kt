@@ -215,8 +215,27 @@ class RobotAudioBridge @Inject constructor(
                                         val res = conversationRouter.route(
                                             ConversationInput(robotId = event.robotId, text = decision.query)
                                         )
-                                        if (res is ConversationRouteResult.AiReply) {
-                                            audioPipeline.speakResponse(event.robotId, res.text)
+                                        when (res) {
+                                            is ConversationRouteResult.AiReply -> {
+                                                audioPipeline.speakResponse(event.robotId, res.text)
+                                            }
+                                            is ConversationRouteResult.SafetyCommandExecuted -> {
+                                                BuddyTraceBus.record(
+                                                    category = TraceCategory.SYSTEM,
+                                                    title = "Car SAFETY STOP Dispatched",
+                                                    detail = "action=${res.action.wireName} dispatched=${res.dispatched}",
+                                                    robotId = event.robotId
+                                                )
+                                            }
+                                            is ConversationRouteResult.AllowlistedCommandExecuted -> {
+                                                BuddyTraceBus.record(
+                                                    category = TraceCategory.SYSTEM,
+                                                    title = "Car Movement Command Dispatched",
+                                                    detail = "action=${res.action.wireName} dispatched=${res.dispatched}",
+                                                    robotId = event.robotId
+                                                )
+                                            }
+                                            else -> Unit
                                         }
                                         WakeWordCoordinator.refreshConversationWindowIfActive()
                                     }
@@ -233,18 +252,10 @@ class RobotAudioBridge @Inject constructor(
         // 2. Inbound ESP32-S3 mic frames -> AudioPipeline
         scope.launch {
             webSocketClient.inboundAudio.collect { frame ->
-                val count = inboundFrameCounter.incrementAndGet()
+                inboundFrameCounter.incrementAndGet()
                 val robotId = robotManager.activeRobotId.value
                     ?: robotManager.robots.value.keys.firstOrNull()
                     ?: return@collect
-                if (count == 1L || count % 100L == 0L) {
-                    BuddyTraceBus.record(
-                        category = TraceCategory.AUDIO_MIC,
-                        title = "Phone WebSocket RX audio #$count",
-                        detail = "seq=${frame.sequence} bytes=${frame.audioBytes.size} last=${frame.isLastFrame}",
-                        robotId = robotId
-                    )
-                }
                 if (audioPipeline.activeRouting.value?.robotId != robotId) {
                     configureRoutingForRobot(robotId)
                 }

@@ -56,7 +56,7 @@ class EnergyFrameVadDetector(
 
     val currentNoiseFloor: Double get() = noiseFloorRms
 
-    override val noiseFloorEstimate: Double get() = noiseFloorRms
+    override val noiseFloorEstimate: Double get() = if (adaptiveNoiseFloor) noiseFloorRms else 0.0
 
     override fun reportNoSpeech(meanRms: Double) {
         if (!adaptiveNoiseFloor || meanRms <= 0.0) return
@@ -102,8 +102,9 @@ class EnergyFrameVadDetector(
                 }
             } else {
                 consecutiveSpeechFrames = 0
-                if (adaptiveNoiseFloor && rms > 1.0 && rms < noiseFloorRms * 1.45) {
-                    noiseFloorRms = (noiseFloorRms * 0.94 + rms * 0.06).coerceIn(150.0, NOISE_FLOOR_MAX)
+                if (adaptiveNoiseFloor && rms > 1.0) {
+                    val clampedSample = minOf(rms, noiseFloorRms * 1.45)
+                    noiseFloorRms = (noiseFloorRms * 0.93 + clampedSample * 0.07).coerceIn(150.0, NOISE_FLOOR_MAX)
                 }
             }
             return VadDecision(VadEventType.SILENCE, rms, speechActive = false)
@@ -133,7 +134,32 @@ class EnergyFrameVadDetector(
     }
 
     companion object {
-        const val NOISE_FLOOR_MAX: Double = 3000.0
+        const val NOISE_FLOOR_MAX: Double = 1600.0
+
+        fun computeDiffRatio(pcmBytes: ByteArray): Double {
+            val sampleCount = pcmBytes.size / 2
+            if (sampleCount <= 1) return 0.0
+            var sumSq = 0.0
+            var diffSq = 0.0
+            var prev = 0.0
+            var idx = 0
+            var sIdx = 0
+            while (idx + 1 < pcmBytes.size) {
+                val low = pcmBytes[idx].toInt() and 0xFF
+                val high = pcmBytes[idx + 1].toInt()
+                val cur = ((high shl 8) or low).toDouble()
+                sumSq += cur * cur
+                if (sIdx > 0) {
+                    val d = cur - prev
+                    diffSq += d * d
+                }
+                prev = cur
+                idx += 2
+                sIdx++
+            }
+            if (sumSq <= 1.0) return 0.0
+            return sqrt(diffSq / (sampleCount - 1)) / sqrt(sumSq / sampleCount)
+        }
 
         fun computePcm16Rms(pcmBytes: ByteArray): Double {
             val sampleCount = pcmBytes.size / 2

@@ -16,7 +16,7 @@ object WakeWordCoordinator {
     const val DEFAULT_CONVERSATION_WINDOW_MS: Long = 45_000L
 
     private val englishWakeRegex = Regex(
-        """(?i)(?:^|[\s,.;:!?])(?:(?:hey|hi|hello|ok|okay)\s+)?buddy(?:\s*[,.;:!?-]|\s+|$)"""
+        """(?i)(?:^|[\s,.;:!?])(?:(?:hey|hi|hello|ok|okay)\s+)?(?:buddy|badi|body|bobby|birdie|birdy|paddy)(?:\s*[,.;:!?-]|\s+|$)"""
     )
     private val tamilWakePhrases = listOf("பட்டி", "படி", "படீ")
     private val endPhrases = setOf(

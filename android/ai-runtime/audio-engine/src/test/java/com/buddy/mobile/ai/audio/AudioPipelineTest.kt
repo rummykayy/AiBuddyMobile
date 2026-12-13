@@ -302,6 +302,107 @@ class AudioPipelineTest {
         collectJob.cancel()
     }
 
+    private fun sineRobotFrame(freqHz: Double, amplitude: Int, seq: Long, samples: Int = 320): BinaryAudioFrame {
+        val buf = ByteBuffer.allocate(samples * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until samples) {
+            val t = (seq * samples + i) / 16_000.0
+            val v = (kotlin.math.sin(2.0 * Math.PI * freqHz * t) * amplitude).toInt().coerceIn(-32768, 32767)
+            buf.putShort(v.toShort())
+        }
+        return BinaryAudioFrame(
+            streamIdHash = "robot-1".hashCode(),
+            sequence = seq,
+            timestampMs = seq * 20L,
+            audioBytes = buf.array()
+        )
+    }
+
+    @Test
+    fun lowFrequencyFanWind_isRejectedWhileVoiceFormantsPassInAdaptiveMode() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector(
+            speechRmsThreshold = 400.0,
+            startTriggerFrames = 2,
+            hangoverSilenceFrames = 2,
+            adaptiveNoiseFloor = true
+        )
+        val stt = FakeSttEngine("Buddy what time is it")
+        val pipeline = AudioPipeline(vad, stt, FakeTtsEngine(), BoundedAudioJitterBuffer(), dispatcher)
+        pipeline.configureRouting(
+            AudioRoutingConfig("robot-1", AudioSource.ROBOT_MIC_WIFI, AudioSink.ROBOT_SPEAKER_WIFI)
+        )
+
+        var seq = 0L
+        repeat(8) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(120, seq++)) }
+        // Gusting 120 Hz fan wind (high crest, <400 Hz -> low diff ratio) must be rejected
+        repeat(12) { pipeline.ingestRobotAudioFrame("robot-1", sineRobotFrame(120.0, 2800, seq++)) }
+        repeat(8) { pipeline.ingestRobotAudioFrame("robot-1", sineRobotFrame(120.0, 900, seq++)) }
+        repeat(10) { pipeline.ingestRobotAudioFrame("robot-1", sineRobotFrame(120.0, 3200, seq++)) }
+        repeat(4) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(100, seq++)) }
+        advanceUntilIdle()
+        assertTrue("120 Hz fan wind must not trigger STT", stt.transcribedChunks.isEmpty())
+
+        // Speech-band audio (1400 Hz formants with syllable modulation) must pass immediately
+        repeat(12) { pipeline.ingestRobotAudioFrame("robot-1", sineRobotFrame(1400.0, 3200, seq++)) }
+        repeat(6) { pipeline.ingestRobotAudioFrame("robot-1", sineRobotFrame(1400.0, 900, seq++)) }
+        repeat(12) { pipeline.ingestRobotAudioFrame("robot-1", sineRobotFrame(1800.0, 3600, seq++)) }
+        repeat(4) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(100, seq++)) }
+        advanceUntilIdle()
+        assertEquals(1, stt.transcribedChunks.size)
+    }
+
+    @Test
+    fun secondUtteranceWhileSttBusy_isQueuedInsteadOfDropped() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector(speechRmsThreshold = 400.0, startTriggerFrames = 1, hangoverSilenceFrames = 2)
+        val gate = CompletableDeferred<Unit>()
+        val seenSizes = mutableListOf<Int>()
+        val blockingStt = object : SpeechToTextEngine {
+            override val isOfflineCapable: Boolean = true
+            override suspend fun transcribeUtterance(pcm16Audio: ByteArray, format: AudioFormatConfig): Result<String> {
+                seenSizes.add(pcm16Audio.size)
+                if (seenSizes.size == 1) {
+                    gate.await()
+                    return Result.success("")
+                }
+                return Result.success("Buddy hello")
+            }
+        }
+        val pipeline = AudioPipeline(vad, blockingStt, FakeTtsEngine(), BoundedAudioJitterBuffer(), dispatcher)
+        val events = mutableListOf<AudioPipelineEvent>()
+        val collectJob = launch { pipeline.events.collect { events.add(it) } }
+        advanceUntilIdle()
+        pipeline.configureRouting(
+            AudioRoutingConfig("robot-1", AudioSource.ROBOT_MIC_WIFI, AudioSink.ROBOT_SPEAKER_WIFI)
+        )
+
+        var seq = 0L
+        // First clip enters STT and blocks on gate
+        repeat(12) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(2500, seq++)) }
+        repeat(8) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(700, seq++)) }
+        repeat(10) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(2500, seq++)) }
+        repeat(3) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(20, seq++)) }
+        advanceUntilIdle()
+        assertEquals(1, seenSizes.size)
+
+        // User speaks while first STT is still in-flight -> queued, NOT dropped
+        repeat(12) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(3200, seq++)) }
+        repeat(8) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(800, seq++)) }
+        repeat(12) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(3200, seq++)) }
+        repeat(3) { pipeline.ingestRobotAudioFrame("robot-1", robotFrame(20, seq++)) }
+        advanceUntilIdle()
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(2, seenSizes.size)
+        assertEquals(
+            "Buddy hello",
+            events.filterIsInstance<AudioPipelineEvent.TranscriptReady>().single().text
+        )
+        collectJob.cancel()
+    }
+
     @Test
     fun vadReportNoSpeech_raisesAdaptiveFloorOnlyWhenAdaptive() {
         val adaptive = EnergyFrameVadDetector(adaptiveNoiseFloor = true)

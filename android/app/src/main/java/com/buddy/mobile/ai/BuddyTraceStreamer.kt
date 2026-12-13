@@ -4,6 +4,7 @@ import com.buddy.mobile.ai.audio.AudioPipeline
 import com.buddy.mobile.ai.conversation.RobotManager
 import com.buddy.mobile.ai.inference.LocalInferenceEngine
 import com.buddy.mobile.connectivity.ble.BuddyBleClient
+import com.buddy.mobile.connectivity.protocol.BuddyMessageTypes
 import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
 import com.buddy.mobile.core.common.BuddyRuntimeConfig
 import com.buddy.mobile.core.common.BuddyTraceBus
@@ -42,6 +43,7 @@ class BuddyTraceStreamer @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
+    @Volatile private var lastRobotHeapBytes: Long? = null
 
     private val client: OkHttpClient = baseHttpClient.newBuilder()
         .connectTimeout(3000, TimeUnit.MILLISECONDS)
@@ -85,9 +87,16 @@ class BuddyTraceStreamer @Inject constructor(
             }
         }
 
-        // Observe ESP32 protocol messages
+        // Observe ESP32 protocol messages (skip periodic heartbeats to keep timeline noise-free)
         scope.launch {
             webSocketClient.inboundMessages.collect { env ->
+                if (env.type == BuddyMessageTypes.CONNECTION_HEARTBEAT) {
+                    runCatching {
+                        val heap = JSONObject(env.payload.toString()).optLong("free_heap_bytes", -1L)
+                        if (heap > 0L) lastRobotHeapBytes = heap
+                    }
+                    return@collect
+                }
                 BuddyTraceBus.record(
                     category = TraceCategory.WS,
                     title = "RX ${env.type}",
@@ -153,6 +162,7 @@ class BuddyTraceStreamer @Inject constructor(
                         put("robot_wifi_rssi", robot?.wifiRssi ?: JSONObject.NULL)
                         put("robot_battery", robot?.batteryPercent ?: JSONObject.NULL)
                         put("robot_ai_mode", robot?.activeAiMode?.name ?: JSONObject.NULL)
+                        put("free_heap_bytes", lastRobotHeapBytes ?: JSONObject.NULL)
                         put("paired_count", robotManager.robots.value.size)
                     }
                 )
