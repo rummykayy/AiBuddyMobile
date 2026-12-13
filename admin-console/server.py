@@ -49,6 +49,7 @@ class TelemetryStore:
         }
         self._esp_host = esp_host
         self._esp_port = esp_port
+        self._last_mic_wav: bytes | None = None
         self._subscribers: list[queue.Queue[str]] = []
 
     def add_events(self, events: list[dict], snapshot: dict | None = None) -> None:
@@ -172,6 +173,124 @@ def _ws_recv(sock: socket.socket) -> tuple[int, bytes]:
     if h[1] & 0x80:
         exact(4)
     return op, exact(n)
+
+
+def build_wav_bytes(pcm16_bytes: bytes, sample_rate: int = 16000, channels: int = 1) -> bytes:
+    data_size = len(pcm16_bytes)
+    byte_rate = sample_rate * channels * 2
+    block_align = channels * 2
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_size,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        16,
+        b"data",
+        data_size,
+    )
+    return header + pcm16_bytes
+
+
+def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0) -> tuple[dict, bytes]:
+    t0 = time.time()
+    s = socket.create_connection((host, port), timeout=4.0)
+    try:
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET / HTTP/1.1\r\nHost: {host}:{port}\r\n"
+            f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        s.sendall(req.encode("ascii"))
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = s.recv(1024)
+            if not chunk:
+                raise RuntimeError("Handshake failed")
+            resp += chunk
+
+        ts = max(1, int(time.time()))
+        stream_id = f"admin-mic-{ts}"
+        start_msg = {
+            "protocol_version": 1,
+            "robot_id": "buddy-esp32s3-01",
+            "session_id": "laptop-admin-mic",
+            "message_id": f"m0-{ts}",
+            "sequence": 1,
+            "type": "audio.start",
+            "timestamp": ts,
+            "payload": {
+                "stream_id": stream_id,
+                "direction": "robot_to_phone",
+                "sample_rate_hz": 16000,
+                "channels": 1,
+                "codec": "pcm16",
+            },
+        }
+        _ws_send(s, json.dumps(start_msg), opcode=1)
+
+        s.settimeout(0.35)
+        pcm_buf = bytearray()
+        frames = 0
+        deadline = time.time() + max(0.5, min(duration_s, 4.0))
+        while time.time() < deadline:
+            try:
+                op, data = _ws_recv(s)
+                if op == 2 and len(data) > 16 and data[:2] == b"BD":
+                    frames += 1
+                    pcm_buf.extend(data[16:])
+            except Exception:
+                pass
+
+        end_msg = {
+            "protocol_version": 1,
+            "robot_id": "buddy-esp32s3-01",
+            "session_id": "laptop-admin-mic",
+            "message_id": f"m1-{ts}",
+            "sequence": 2,
+            "type": "audio.end",
+            "timestamp": ts + 1,
+            "payload": {"stream_id": stream_id, "reason": "admin_mic_test"},
+        }
+        _ws_send(s, json.dumps(end_msg), opcode=1)
+
+        sample_count = len(pcm_buf) // 2
+        if sample_count > 0:
+            samples = struct.unpack("<" + "h" * sample_count, bytes(pcm_buf[: sample_count * 2]))
+            mean_val = sum(samples) / sample_count
+            rms = math.sqrt(sum(x * x for x in samples) / sample_count)
+            peak_abs = max(abs(x) for x in samples)
+        else:
+            mean_val = 0.0
+            rms = 0.0
+            peak_abs = 0
+
+        wav = build_wav_bytes(bytes(pcm_buf))
+        res = {
+            "ok": frames > 0,
+            "host": host,
+            "port": port,
+            "frames": frames,
+            "pcm_bytes": len(pcm_buf),
+            "samples": sample_count,
+            "duration_ms": int((sample_count / 16000.0) * 1000),
+            "dc_mean": round(mean_val, 2),
+            "rms": round(rms, 1),
+            "peak_abs": int(peak_abs),
+            "signal_detected": rms >= 80.0 and peak_abs >= 200,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "wav_url": f"/api/esp32/last-mic.wav?t={int(time.time() * 1000)}" if frames > 0 else None,
+        }
+        return res, wav
+    finally:
+        s.close()
 
 
 def probe_esp32_ws(host: str, port: int, play_tone: bool = False) -> dict:
@@ -302,6 +421,20 @@ def make_handler(store: TelemetryStore):
                 self.wfile.write(data)
                 return
 
+            if parsed.path == "/api/esp32/last-mic.wav":
+                wav = store._last_mic_wav
+                if not wav:
+                    self._send_json(404, {"error": "No mic recording captured yet"})
+                    return
+                self.send_response(200)
+                self._send_cors()
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(wav)
+                return
+
             if parsed.path == "/api/traces":
                 qs = parse_qs(parsed.query)
                 res = store.query(
@@ -346,6 +479,20 @@ def make_handler(store: TelemetryStore):
             raw = self.rfile.read(length) if length > 0 else b"{}"
             body = json.loads(raw.decode("utf-8", "replace") or "{}")
 
+            if parsed.path == "/api/esp32/last-mic.wav":
+                wav = store._last_mic_wav
+                if not wav:
+                    self._send_json(404, {"error": "No mic recording captured yet"})
+                    return
+                self.send_response(200)
+                self._send_cors()
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(wav)
+                return
+
             if parsed.path == "/api/traces":
                 events = body.get("events") or []
                 snapshot = body.get("snapshot")
@@ -356,6 +503,43 @@ def make_handler(store: TelemetryStore):
             if parsed.path == "/api/clear":
                 store.clear()
                 self._send_json(200, {"ok": True})
+                return
+
+            if parsed.path == "/api/esp32/mic-test":
+                host = str(body.get("host") or store._esp_host)
+                port = int(body.get("port") or store._esp_port)
+                duration_s = float(body.get("duration_s") or 2.0)
+                try:
+                    res, wav = test_esp32_mic_ws(host, port, duration_s=duration_s)
+                    if res["ok"]:
+                        store._last_mic_wav = wav
+                    store.add_events(
+                        [
+                            {
+                                "category": "AUDIO_MIC",
+                                "level": "INFO" if res["ok"] else "WARN",
+                                "robot_id": "buddy-esp32s3-01",
+                                "title": "Laptop Admin ESP32 Mic Test " + ("OK" if res["ok"] else "NO FRAMES"),
+                                "detail": f"frames={res['frames']} bytes={res['pcm_bytes']} rms={res['rms']} peak={res['peak_abs']} mean={res['dc_mean']}",
+                                "metadata": res,
+                            }
+                        ]
+                    )
+                    self._send_json(200 if res["ok"] else 502, res)
+                except Exception as exc:
+                    err = {"ok": False, "host": host, "port": port, "error": str(exc)}
+                    store.add_events(
+                        [
+                            {
+                                "category": "AUDIO_MIC",
+                                "level": "ERROR",
+                                "robot_id": "buddy-esp32s3-01",
+                                "title": "Laptop Admin ESP32 Mic Test Failed",
+                                "detail": str(exc),
+                            }
+                        ]
+                    )
+                    self._send_json(502, err)
                 return
 
             if parsed.path == "/api/esp32/probe":

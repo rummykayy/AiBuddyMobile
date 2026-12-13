@@ -105,9 +105,19 @@ object AppRuntimeModule {
             contextTurns: List<ConversationTurn>
         ): Result<String> {
             val prefs = BuddyRuntimeConfig.prefs.value
+            val online = networkStatusProvider.isOnline()
+            val isTamil = prefs.language == BuddyLanguage.TAMIL
+
+            // Translate Tamil input to English first if online so 0.5B Qwen reasons accurately without looping.
+            val reasoningPrompt = if (isTamil && online && prompt.any { it in '\u0B80'..'\u0BFF' }) {
+                liveWebGrounder.translateText(prompt, "en") ?: prompt
+            } else {
+                prompt
+            }
+
             val grounding = liveWebGrounder.ground(
-                query = prompt,
-                online = networkStatusProvider.isOnline(),
+                query = reasoningPrompt,
+                online = online,
                 webEnabled = prefs.enableWebSearchGrounding,
                 language = prefs.language
             )
@@ -115,18 +125,14 @@ object AppRuntimeModule {
                 return Result.success(grounding.directDateAnswer)
             }
 
-            val languageInstruction = if (prefs.language == BuddyLanguage.TAMIL) {
-                "Respond naturally and concisely in Tamil script (தமிழ்). Keep replies friendly and conversational for speech."
-            } else {
-                "Respond clearly and concisely in natural English suitable for spoken robot playback."
-            }
+            val systemLangInstruction = "Respond concisely in 1 to 3 clear English sentences suitable for spoken robot playback."
             val formattedPrompt = buildString {
                 append("<|im_start|>system\n")
-                append("You are Buddy, a helpful physical robot assistant.\n")
+                append("You are Buddy, a friendly physical robot assistant.\n")
                 append(grounding.currentDateTimeLine).append('\n')
-                append(languageInstruction).append('\n')
+                append(systemLangInstruction).append('\n')
                 if (!grounding.webFacts.isNullOrBlank()) {
-                    append("Live verified internet context (use this up-to-date info):\n")
+                    append("Live verified internet context:\n")
                     append(grounding.webFacts).append('\n')
                 }
                 append("<|im_end|>\n")
@@ -134,7 +140,7 @@ object AppRuntimeModule {
                     val roleTag = if (turn.role == TurnRole.USER) "user" else "assistant"
                     append("<|im_start|>$roleTag\n${turn.text}<|im_end|>\n")
                 }
-                append("<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n")
+                append("<|im_start|>user\n$reasoningPrompt<|im_end|>\n<|im_start|>assistant\n")
             }
             val startMs = System.currentTimeMillis()
             val res = inferenceScheduler.submit(
@@ -144,8 +150,15 @@ object AppRuntimeModule {
                     prompt = formattedPrompt
                 )
             )
+            val finalRes = if (isTamil && online && res.isSuccess) {
+                val engReply = res.getOrThrow()
+                val tamilReply = liveWebGrounder.translateText(engReply, "ta") ?: engReply
+                Result.success(tamilReply)
+            } else {
+                res
+            }
             val elapsedMs = System.currentTimeMillis() - startMs
-            res.fold(
+            finalRes.fold(
                 onSuccess = { reply ->
                     BuddyTraceBus.record(
                         category = TraceCategory.AI_WEB,
@@ -164,7 +177,7 @@ object AppRuntimeModule {
                     )
                 }
             )
-            return res
+            return finalRes
         }
 
         override fun cancelRobotGeneration(robotId: String) {

@@ -72,12 +72,15 @@ class PairingViewModel @Inject constructor(
             webSocketClient.connectionState.collect { wsState ->
                 _uiState.update { it.copy(webSocketState = wsState) }
                 // Release bootstrap BLE GATT once Wi-Fi WebSocket is active so ESP32-S3 avoids 2.4GHz coexistence drops.
-                if (wsState == WebSocketConnectionState.CONNECTED &&
-                    bleClient.connectionState.value == BleConnectionState.CONNECTED
-                ) {
-                    bleClient.disconnect()
-                    _uiState.update {
-                        it.copy(statusMessage = "Connected via Wi-Fi WebSocket (BLE handed off)")
+                if (wsState == WebSocketConnectionState.CONNECTED) {
+                    if (bleClient.connectionState.value != BleConnectionState.DISCONNECTED) {
+                        bleClient.disconnect()
+                    }
+                    _uiState.update { cur ->
+                        cur.copy(
+                            errorMessage = null,
+                            statusMessage = "Connected to ${cur.displayName} over Wi-Fi (${cur.wsHost}:${cur.wsPort})"
+                        )
                     }
                 }
             }

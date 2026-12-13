@@ -72,6 +72,7 @@ uint16_t buddyWsPort = 8765;
 
 bool phoneSessionActive = false;
 uint8_t activePhoneClientNum = 0;
+uint8_t micTargetClientNum = 0;
 String activeSessionId = "unknown";
 bool robotMicStreaming = false;
 uint32_t micFrameSeq = 0;
@@ -165,7 +166,7 @@ static uint32_t hashStreamId(const char *s) {
 
 // Send 16 kHz mono PCM16 microphone audio to Android with the 16-byte "BD" v1 BinaryAudioFrame header.
 bool sendBuddyMicPcm16(const uint8_t *pcm, size_t len, bool isLastFrame) {
-    if (!phoneSessionActive || !robotMicStreaming) return false;
+    if (!robotMicStreaming) return false;
     if (len > 0 && pcm == nullptr) return false;
 
     const size_t totalLen = 16 + len;
@@ -201,7 +202,7 @@ bool sendBuddyMicPcm16(const uint8_t *pcm, size_t len, bool isLastFrame) {
         memcpy(frame + 16, pcm, len);
     }
 
-    bool ok = buddyWs.sendBIN(activePhoneClientNum, frame, totalLen);
+    bool ok = buddyWs.sendBIN(micTargetClientNum, frame, totalLen);
     if (frame != stackBuf) {
         free(frame);
     }
@@ -214,20 +215,27 @@ bool sendBuddyMicPcm16(const uint8_t *pcm, size_t len, bool isLastFrame) {
 static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t length) {
     switch (type) {
         case WStype_CONNECTED:
-            activePhoneClientNum = num;
+            if (!phoneSessionActive) {
+                activePhoneClientNum = num;
+            }
             lastPhoneHeartbeatMs = millis();
             Serial.printf("[BuddyBridge] WebSocket client #%u connected\n", num);
             break;
         case WStype_DISCONNECTED:
-            phoneSessionActive = false;
-            robotMicStreaming = false;
-            speakerStreamActive = false;
-            updateBleStatusCharacteristic();
-            if (bleServerReady) {
-                buddyBleServer.advertiseOnDisconnect(true);
-                BLE.startAdvertising();
+            if (robotMicStreaming && num == micTargetClientNum) {
+                robotMicStreaming = false;
             }
-            onBuddyFallbackToEsp32Offline();
+            if (phoneSessionActive && num == activePhoneClientNum) {
+                phoneSessionActive = false;
+                robotMicStreaming = false;
+                speakerStreamActive = false;
+                updateBleStatusCharacteristic();
+                if (bleServerReady) {
+                    buddyBleServer.advertiseOnDisconnect(true);
+                    BLE.startAdvertising();
+                }
+                onBuddyFallbackToEsp32Offline();
+            }
             break;
         case WStype_BIN:
             // 16-byte BinaryAudioFrame header ("BD", version=1) + PCM16 payload
@@ -259,14 +267,18 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
             uint32_t seq = env["sequence"] | 0;
 
             if (strcmp(msgType, "session.start") == 0) {
-                activePhoneClientNum = num;
-                activeSessionId = sessionId;
-                phoneSessionActive = true;
-                updateBleStatusCharacteristic();
-                // Pause BLE advertising during active Wi-Fi WebSocket session to prevent 2.4 GHz radio stalls.
-                if (bleServerReady) {
-                    buddyBleServer.advertiseOnDisconnect(false);
-                    BLE.stopAdvertising();
+                const bool isAdminProbe = (strncmp(sessionId, "laptop-admin", 12) == 0);
+                if (!isAdminProbe) {
+                    activePhoneClientNum = num;
+                    activeSessionId = sessionId;
+                    phoneSessionActive = true;
+                    updateBleStatusCharacteristic();
+                    // Pause BLE advertising during active Wi-Fi WebSocket session to prevent 2.4 GHz radio stalls.
+                    if (bleServerReady) {
+                        buddyBleServer.advertiseOnDisconnect(false);
+                        BLE.stopAdvertising();
+                    }
+                    Serial.printf("[BuddyBridge] Phone session active (session=%s)\n", sessionId);
                 }
                 JsonDocument status;
                 status["battery_percent"] = 100;
@@ -275,23 +287,25 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
                 status["firmware_version"] = BUDDY_FW_VER;
                 status["safety_stop_active"] = false;
                 sendEnvelope(num, sessionId, "robot.status", status);
-                Serial.printf("[BuddyBridge] Phone session active (session=%s)\n", sessionId);
             } else if (strcmp(msgType, "session.end") == 0) {
-                phoneSessionActive = false;
-                robotMicStreaming = false;
-                speakerStreamActive = false;
-                updateBleStatusCharacteristic();
-                if (bleServerReady) {
-                    buddyBleServer.advertiseOnDisconnect(true);
-                    BLE.startAdvertising();
+                if (num == activePhoneClientNum) {
+                    phoneSessionActive = false;
+                    robotMicStreaming = false;
+                    speakerStreamActive = false;
+                    updateBleStatusCharacteristic();
+                    if (bleServerReady) {
+                        buddyBleServer.advertiseOnDisconnect(true);
+                        BLE.startAdvertising();
+                    }
+                    onBuddyFallbackToEsp32Offline();
                 }
-                onBuddyFallbackToEsp32Offline();
             } else if (strcmp(msgType, "audio.start") == 0) {
                 const char *streamId = env["payload"]["stream_id"] | "";
                 const char *direction = env["payload"]["direction"] | "";
                 int sampleRateHz = env["payload"]["sample_rate_hz"] | 16000;
                 int channels = env["payload"]["channels"] | 1;
                 if (strcmp(direction, "robot_to_phone") == 0) {
+                    micTargetClientNum = num;
                     micStreamIdHash = hashStreamId(streamId);
                     micFrameSeq = 0;
                     micStreamStartMs = millis();
@@ -655,7 +669,7 @@ static void setupBuddyStandaloneI2s() {
 }
 
 static void pumpBuddyMicFrame() {
-    if (!buddyRxChan || !phoneSessionActive || !robotMicStreaming) return;
+    if (!buddyRxChan || !robotMicStreaming) return;
     // Suppress mic uplink while robot speaker is playing (prevents acoustic echo)
     if (speakerStreamActive || (millis() - lastSpeakerAudioMs < 350UL)) return;
 

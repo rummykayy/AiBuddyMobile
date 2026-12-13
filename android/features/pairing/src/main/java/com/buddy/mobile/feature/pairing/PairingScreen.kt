@@ -115,6 +115,7 @@ fun PairingScreen(
     val context = LocalContext.current
     var blePermissionError by remember { mutableStateOf<String?>(null) }
     var showBleWifiProvision by rememberSaveable { mutableStateOf(false) }
+    var showSetupWhenConnected by rememberSaveable { mutableStateOf(false) }
 
     val blePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -152,13 +153,17 @@ fun PairingScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Pair & Connect ESP32-S3",
+                        text = if (wsConnected) "${state.displayName} Connected" else "Pair & Connect ESP32-S3",
                         style = MaterialTheme.typography.headlineSmall,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "BLE Setup + Wi-Fi WebSocket Link",
+                        text = if (wsConnected) {
+                            "${state.selectedRobotId} • ${state.wsHost}:${state.wsPort}"
+                        } else {
+                            "BLE Setup + Wi-Fi WebSocket Link"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -172,16 +177,16 @@ fun PairingScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         val bleConnected = state.bleState == BleConnectionState.CONNECTED
-                        val bleError = state.bleState == BleConnectionState.ERROR
+                        val bleError = state.bleState == BleConnectionState.ERROR && !wsConnected
                         PairingBadge(
-                            text = "BLE: ${state.bleState.name}",
+                            text = if (wsConnected && !bleConnected) "BLE: HANDED OFF" else "BLE: ${state.bleState.name}",
                             containerColor = when {
-                                bleConnected -> MaterialTheme.colorScheme.tertiaryContainer
+                                bleConnected || wsConnected -> MaterialTheme.colorScheme.tertiaryContainer
                                 bleError -> MaterialTheme.colorScheme.errorContainer
                                 else -> MaterialTheme.colorScheme.surfaceVariant
                             },
                             contentColor = when {
-                                bleConnected -> MaterialTheme.colorScheme.onTertiaryContainer
+                                bleConnected || wsConnected -> MaterialTheme.colorScheme.onTertiaryContainer
                                 bleError -> MaterialTheme.colorScheme.onErrorContainer
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
@@ -215,6 +220,15 @@ fun PairingScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Disconnect")
                             }
+                            OutlinedButton(onClick = { showSetupWhenConnected = !showSetupWhenConnected }) {
+                                Text(if (showSetupWhenConnected) "Hide Setup" else "Add / Reconfigure")
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    if (showSetupWhenConnected) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -245,6 +259,7 @@ fun PairingScreen(
             }
         }
 
+        if (!wsConnected || showSetupWhenConnected) {
         item {
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -457,6 +472,7 @@ fun PairingScreen(
                     }
                 }
             }
+        }
         }
     }
 }

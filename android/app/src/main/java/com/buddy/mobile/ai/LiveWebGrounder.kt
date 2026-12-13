@@ -80,7 +80,7 @@ class LiveWebGrounder @Inject constructor(
             )
         }
 
-        if (!online || !webEnabled) {
+        if (!online || !webEnabled || isCasualChat(query)) {
             return@withContext WebGroundingResult(
                 currentDateTimeLine = dateLine,
                 latencyMs = System.currentTimeMillis() - t0
@@ -135,6 +135,41 @@ class LiveWebGrounder @Inject constructor(
             sources = sources,
             latencyMs = latency
         )
+    }
+
+    private fun isCasualChat(query: String): Boolean {
+        val norm = query.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        val casualExact = setOf(
+            "hi", "hello", "hey", "hi there", "hello buddy", "hi buddy", "hey buddy",
+            "how are you", "how are u", "good morning", "good afternoon", "good evening", "good night",
+            "thanks", "thank you", "ok", "okay", "bye", "goodbye",
+            "talk in tamil", "speak in tamil", "speak tamil", "tamil please"
+        )
+        if (norm in casualExact) return true
+        val tamilNorm = query.trim()
+        return tamilNorm == "வணக்கம்" || tamilNorm == "நன்றி" || tamilNorm == "தமிழ்"
+    }
+
+    suspend fun translateText(text: String, targetLangCode: String): String? = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext null
+        runCatching {
+            val url = "https://translate.googleapis.com/translate_a/single".toHttpUrl().newBuilder()
+                .addQueryParameter("client", "gtx")
+                .addQueryParameter("sl", "auto")
+                .addQueryParameter("tl", targetLangCode)
+                .addQueryParameter("dt", "t")
+                .addQueryParameter("q", text.take(800))
+                .build()
+            val body = getUrl(url.toString()) ?: return@runCatching null
+            val outer = JSONArray(body)
+            val segments = outer.optJSONArray(0) ?: return@runCatching null
+            val sb = StringBuilder()
+            for (i in 0 until segments.length()) {
+                val seg = segments.optJSONArray(i) ?: continue
+                sb.append(seg.optString(0))
+            }
+            sb.toString().trim().takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     private fun isDateTimeQuery(query: String): Boolean {
