@@ -231,6 +231,8 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
             Serial.printf("[BuddyBridge] WebSocket client #%u connected\n", num);
             break;
         case WStype_DISCONNECTED:
+            Serial.printf("[BuddyBridge] WebSocket client #%u disconnected (session=%d mic=%d)\n",
+                          num, phoneSessionActive ? 1 : 0, robotMicStreaming ? 1 : 0);
             if (adminMicStreaming && num == adminMicClientNum) {
                 adminMicStreaming = false;
             }
@@ -920,6 +922,9 @@ void onBuddyWifiProvisioned(const char *ssid, const char *psk, int wsPort, bool 
     buddyPrefs.end();
 
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
+    esp_wifi_set_ps(WIFI_PS_NONE);
     WiFi.begin(ssid, psk);
     unsigned long start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - start < 15000UL) {
@@ -967,6 +972,9 @@ void setup() {
     }
 
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
+    esp_wifi_set_ps(WIFI_PS_NONE);
     if (targetSsid.length() > 0) {
         Serial.printf("[BuddyBridge] Connecting to Wi-Fi '%s'...\n", targetSsid.c_str());
         WiFi.begin(targetSsid.c_str(), targetPsk.c_str());

@@ -91,7 +91,14 @@ class LiveWebGrounder @Inject constructor(
         val sources = mutableListOf<String>()
 
         withTimeoutOrNull(3_200L) {
-            if (isWeatherQuery(query)) {
+            if (isCurrencyQuery(query)) {
+                fetchExchangeRates(query)?.let { (summary, src) ->
+                    snippets.add(summary)
+                    sources.add(src)
+                }
+            }
+
+            if (snippets.isEmpty() && isWeatherQuery(query)) {
                 fetchOpenMeteoWeather(query)?.let { (summary, src) ->
                     snippets.add(summary)
                     sources.add(src)
@@ -190,6 +197,38 @@ class LiveWebGrounder @Inject constructor(
         return lower.contains("weather") || lower.contains("temperature") ||
             lower.contains("forecast") || query.contains("வானிலை")
     }
+
+    private fun isCurrencyQuery(query: String): Boolean {
+        val lower = query.lowercase()
+        return lower.contains("exchange rate") || lower.contains("currency") ||
+            lower.contains("rupee") || lower.contains("inr") ||
+            lower.contains("usd") || lower.contains("dollar") ||
+            lower.contains("euro") || lower.contains("pound") ||
+            query.contains("ரூபாய்")
+    }
+
+    private fun fetchExchangeRates(query: String): Pair<String, String>? = runCatching {
+        val body = getUrl("https://open.er-api.com/v6/latest/USD") ?: return@runCatching null
+        val obj = JSONObject(body)
+        if (obj.optString("result") != "success") return@runCatching null
+        val rates = obj.optJSONObject("rates") ?: return@runCatching null
+        val inr = rates.optDouble("INR", Double.NaN)
+        val eur = rates.optDouble("EUR", Double.NaN)
+        val gbp = rates.optDouble("GBP", Double.NaN)
+        val aed = rates.optDouble("AED", Double.NaN)
+        if (inr.isNaN()) return@runCatching null
+        val updated = obj.optString("time_last_update_utc").take(22)
+        val lower = query.lowercase()
+        val summary = buildString {
+            append(String.format(Locale.US, "Live exchange rate: 1 USD = %.2f INR (Indian Rupees)", inr))
+            if (!eur.isNaN() && lower.contains("eur")) append(String.format(Locale.US, ", 1 EUR = %.2f INR", inr / eur))
+            if (!gbp.isNaN() && (lower.contains("gbp") || lower.contains("pound"))) append(String.format(Locale.US, ", 1 GBP = %.2f INR", inr / gbp))
+            if (!aed.isNaN() && (lower.contains("aed") || lower.contains("dirham"))) append(String.format(Locale.US, ", 1 AED = %.2f INR", inr / aed))
+            if (updated.isNotBlank()) append(" (updated $updated)")
+            append(".")
+        }
+        summary to "open-er-api"
+    }.getOrNull()
 
     private fun buildDateAnswer(now: ZonedDateTime, query: String, language: BuddyLanguage): String {
         val lower = query.lowercase()

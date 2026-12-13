@@ -1,6 +1,10 @@
 package com.buddy.mobile.ai
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.buddy.mobile.ai.audio.AudioFormatConfig
 import com.buddy.mobile.ai.audio.AudioPipeline
 import com.buddy.mobile.ai.audio.AudioPipelineEvent
@@ -23,6 +27,7 @@ import com.buddy.mobile.core.common.BuddyRuntimeConfig
 import com.buddy.mobile.core.common.BuddyTraceBus
 import com.buddy.mobile.core.common.TraceCategory
 import com.buddy.mobile.feature.settings.SettingsRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +47,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class RobotAudioBridge @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val audioPipeline: AudioPipeline,
     private val webSocketClient: BuddyWebSocketClient,
     private val robotManager: RobotManager,
@@ -213,7 +219,7 @@ class RobotAudioBridge @Inject constructor(
             }
         }
 
-        // 4. Automatically activate robot audio routing when WebSocket connects
+        // 4. Automatically activate robot audio routing and keep-alive ForegroundService when WebSocket connects
         scope.launch {
             webSocketClient.connectionState.collect { connState ->
                 if (connState == WebSocketConnectionState.CONNECTED) {
@@ -221,11 +227,33 @@ class RobotAudioBridge @Inject constructor(
                     if (activeId != null && activeId != "buddy-phone-local") {
                         configureRoutingForRobot(activeId)
                     }
+                    val targetId = activeId ?: "buddy-esp32s3-01"
+                    val robotName = robotManager.getSessionState(targetId)?.displayName ?: "Buddy ESP32-S3"
+                    val hasMic = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    runCatching {
+                        ContextCompat.startForegroundService(
+                            context,
+                            BuddyRobotSessionService.createStartIntent(
+                                context = context,
+                                robotId = targetId,
+                                robotName = robotName,
+                                includeMicrophone = hasMic
+                            )
+                        )
+                    }.onFailure { err ->
+                        runCatching { Log.w("RobotAudioBridge", "FGS start skipped: ${err.message}") }
+                    }
                 } else if (connState == WebSocketConnectionState.CLOSED ||
                     connState == WebSocketConnectionState.DISCONNECTED
                 ) {
                     activeOutboundStreamId = null
                     activeInboundMicStreamId = null
+                    runCatching {
+                        context.startService(BuddyRobotSessionService.createStopIntent(context))
+                    }
                 }
             }
         }
