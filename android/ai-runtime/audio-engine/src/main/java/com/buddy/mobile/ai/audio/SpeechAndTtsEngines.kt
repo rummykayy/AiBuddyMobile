@@ -168,6 +168,8 @@ class AndroidSpeechToTextEngine @Inject constructor(
             if (recognized.isNotBlank() || !hasOnDevice) {
                 return stdResult
             }
+            val onDeviceResult = transcribeViaPipe(useOnDevice = true, pcm16Audio = pcm16Audio, format = format)
+            return if (onDeviceResult.isSuccess) onDeviceResult else stdResult
         }
         return transcribeViaPipe(useOnDevice = true, pcm16Audio = pcm16Audio, format = format)
     }
@@ -183,26 +185,36 @@ class AndroidSpeechToTextEngine @Inject constructor(
         val readPfd = pipe[0]
         val writePfd = pipe[1]
 
-        // Wait until recognizer is ready, then stream 200ms leading silence + PCM + 700ms trailing silence at ~2.5x real time.
+        //Wait until recognizer is ready, stream 200ms leading silence + PCM + 1200ms trailing silence at 1x real-time (20ms/frame),
+        // and keep writePfd open until recognizer finishes so EOF never aborts decoding mid-phrase.
         val readySignal = CompletableDeferred<Unit>()
+        val recognitionFinished = CompletableDeferred<Unit>()
         val writerJob = ioScope.launch {
             runCatching {
                 withTimeoutOrNull(800L) { readySignal.await() }
                 ParcelFileDescriptor.AutoCloseOutputStream(writePfd).use { out ->
-                    val bytesPerMs = (format.sampleRateHz * format.channels * 2) / 1000
-                    out.write(ByteArray(bytesPerMs * 200))
-                    out.flush()
+                    val frameBytes = (format.sampleRateHz * format.channels * 2 * 20) / 1000 // 640B = 20ms at 16kHz
+                    repeat(10) { // 200ms leading silence
+                        if (recognitionFinished.isCompleted) return@use
+                        out.write(ByteArray(frameBytes))
+                        out.flush()
+                        delay(20L)
+                    }
                     var offset = 0
-                    val chunkSize = 3200 // 100ms at 16kHz PCM16
-                    while (offset < pcm16Audio.size) {
-                        val end = minOf(offset + chunkSize, pcm16Audio.size)
+                    while (offset < pcm16Audio.size && !recognitionFinished.isCompleted) {
+                        val end = minOf(offset + frameBytes, pcm16Audio.size)
                         out.write(pcm16Audio, offset, end - offset)
                         out.flush()
                         offset = end
-                        if (offset < pcm16Audio.size) delay(35L)
+                        delay(20L)
                     }
-                    out.write(ByteArray(bytesPerMs * 700))
-                    out.flush()
+                    repeat(60) { // 1200ms trailing silence
+                        if (recognitionFinished.isCompleted) return@use
+                        out.write(ByteArray(frameBytes))
+                        out.flush()
+                        delay(20L)
+                    }
+                    withTimeoutOrNull(4_000L) { recognitionFinished.await() }
                 }
             }.onFailure {
                 runCatching { writePfd.close() }
@@ -222,6 +234,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
 
                     suspendCancellableCoroutine<Result<String>> { cont ->
                         val engineTag = if (useOnDevice) "onDevice" else "platform"
+                        var lastPartial = ""
                         created.setRecognitionListener(object : RecognitionListener {
                             override fun onReadyForSpeech(params: Bundle?) {
                                 if (!readySignal.isCompleted) readySignal.complete(Unit)
@@ -242,27 +255,50 @@ class AndroidSpeechToTextEngine @Inject constructor(
                             override fun onRmsChanged(rmsdB: Float) = Unit
                             override fun onBufferReceived(buffer: ByteArray?) = Unit
                             override fun onEndOfSpeech() = Unit
-                            override fun onPartialResults(partialResults: Bundle?) = Unit
+                            override fun onPartialResults(partialResults: Bundle?) {
+                                val partial = partialResults
+                                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                    ?.firstOrNull()
+                                    ?.trim()
+                                    .orEmpty()
+                                if (partial.isNotBlank()) {
+                                    lastPartial = partial
+                                    BuddyTraceBus.record(
+                                        category = TraceCategory.STT,
+                                        title = "STT Partial ($engineTag)",
+                                        detail = "\"$partial\"",
+                                        level = TraceLevel.DEBUG
+                                    )
+                                }
+                            }
                             override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
                             override fun onResults(results: Bundle?) {
+                                if (!recognitionFinished.isCompleted) recognitionFinished.complete(Unit)
                                 val text = results
                                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                                     ?.firstOrNull()
                                     ?.trim()
                                     .orEmpty()
+                                    .ifBlank { lastPartial }
                                 if (cont.isActive) cont.resume(Result.success(text))
                             }
 
                             override fun onError(error: Int) {
+                                if (!recognitionFinished.isCompleted) recognitionFinished.complete(Unit)
+                                if (useOnDevice && (error == 13 || error == 12)) {
+                                    unsupportedOnDeviceTags.add(format.languageTag)
+                                }
                                 BuddyTraceBus.record(
                                     category = TraceCategory.STT,
                                     title = "STT Callback Error ($engineTag)",
-                                    detail = "errorCode=$error lang=${format.languageTag}",
+                                    detail = "errorCode=$error lang=${format.languageTag} partial=\"$lastPartial\"",
                                     level = if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) TraceLevel.WARN else TraceLevel.ERROR
                                 )
                                 if (!cont.isActive) return
-                                if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                if (lastPartial.isNotBlank()) {
+                                    cont.resume(Result.success(lastPartial))
+                                } else if (error == SpeechRecognizer.ERROR_NO_MATCH ||
                                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                                 ) {
                                     cont.resume(Result.success(""))
@@ -277,6 +313,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         })
 
                         cont.invokeOnCancellation {
+                            if (!recognitionFinished.isCompleted) recognitionFinished.complete(Unit)
                             runCatching { created.cancel() }
                         }
 
@@ -289,7 +326,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
                             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readPfd)
                                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, format.channels)
@@ -306,6 +343,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
             }
             result ?: Result.failure(IllegalStateException("Speech recognition timed out"))
         } finally {
+            if (!recognitionFinished.isCompleted) recognitionFinished.complete(Unit)
             writerJob.cancel()
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 runCatching { recognizer?.destroy() }
