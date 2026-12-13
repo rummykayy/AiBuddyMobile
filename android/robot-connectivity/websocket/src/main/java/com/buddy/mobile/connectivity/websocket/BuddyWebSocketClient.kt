@@ -1,5 +1,6 @@
 package com.buddy.mobile.connectivity.websocket
 
+import android.util.Log
 import com.buddy.mobile.connectivity.protocol.BinaryAudioFrame
 import com.buddy.mobile.connectivity.protocol.BuddyMessageTypes
 import com.buddy.mobile.connectivity.protocol.BuddyProtocolEnvelope
@@ -57,7 +58,7 @@ data class WebSocketEndpointConfig(
     val clientId: String,
     val authToken: String,
     val heartbeatIntervalMs: Long = 5_000L,
-    val heartbeatTimeoutMs: Long = 15_000L,
+    val heartbeatTimeoutMs: Long = 25_000L,
     val initialReconnectDelayMs: Long = 1_000L,
     val maxReconnectDelayMs: Long = 30_000L,
     val allowPlaintextWsForDev: Boolean = false
@@ -118,6 +119,8 @@ class BuddyWebSocketClient(
 
     fun connect(config: WebSocketEndpointConfig) {
         manualDisconnect = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         activeConfig = config
         reconnectAttempt = 0
         duplicateGuard.reset()
@@ -127,15 +130,17 @@ class BuddyWebSocketClient(
 
     fun disconnect(reason: String = "client_disconnect") {
         manualDisconnect = true
+        reconnectJob?.cancel()
+        reconnectJob = null
         val cfg = activeConfig
         val ws = activeWebSocket
+        activeWebSocket = null
         if (cfg != null && ws != null) {
             val payload = ProtocolSerializer.encodePayload(SessionEndPayload(reason = reason))
             runCatching { ws.send(buildEncodedEnvelope(cfg, BuddyMessageTypes.SESSION_END, payload)) }
         }
         stopLoops()
-        activeWebSocket?.close(1000, reason)
-        activeWebSocket = null
+        ws?.close(1000, reason)
         pendingAcks.values.forEach { it.cancel() }
         pendingAcks.clear()
         _connectionState.value = WebSocketConnectionState.CLOSED
@@ -208,11 +213,16 @@ class BuddyWebSocketClient(
 
     private fun openSocket(config: WebSocketEndpointConfig, isReconnect: Boolean) {
         stopLoops()
+        val previous = activeWebSocket
+        activeWebSocket = null
+        runCatching { previous?.close(1000, "superseded") }
+
         _connectionState.value = if (isReconnect) {
             WebSocketConnectionState.RECONNECTING
         } else {
             WebSocketConnectionState.CONNECTING
         }
+        runCatching { Log.i(TAG, "Opening WebSocket url=${config.url} reconnect=$isReconnect") }
 
         val request = Request.Builder()
             .url(config.url)
@@ -222,9 +232,14 @@ class BuddyWebSocketClient(
 
         activeWebSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (activeWebSocket !== webSocket) {
+                    webSocket.close(1000, "superseded")
+                    return
+                }
                 reconnectAttempt = 0
                 lastPongOrMessageMs = System.currentTimeMillis()
                 _connectionState.value = WebSocketConnectionState.CONNECTED
+                runCatching { Log.i(TAG, "WebSocket connected to ${config.url}") }
 
                 val startPayload = ProtocolSerializer.encodePayload(
                     SessionStartPayload(
@@ -237,8 +252,11 @@ class BuddyWebSocketClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (activeWebSocket !== webSocket) return
                 lastPongOrMessageMs = System.currentTimeMillis()
-                val envelope = runCatching { ProtocolSerializer.decode(text) }.getOrNull() ?: return
+                val envelope = runCatching { ProtocolSerializer.decode(text) }
+                    .onFailure { err -> runCatching { Log.w(TAG, "Failed to decode envelope: ${err.message} raw=$text") } }
+                    .getOrNull() ?: return
                 if (!duplicateGuard.accept(envelope.messageId, envelope.sequence, allowOutOfOrderIfFreshId = true)) {
                     return
                 }
@@ -254,6 +272,7 @@ class BuddyWebSocketClient(
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (activeWebSocket !== webSocket) return
                 lastPongOrMessageMs = System.currentTimeMillis()
                 val frame = runCatching { BinaryAudioFrame.decode(bytes.toByteArray()) }.getOrNull() ?: return
                 _inboundAudio.tryEmit(frame)
@@ -264,10 +283,12 @@ class BuddyWebSocketClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                runCatching { Log.w(TAG, "WebSocket closed code=$code reason=$reason") }
                 handleSocketLoss(config, webSocket)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                runCatching { Log.e(TAG, "WebSocket failure: ${t.message}", t) }
                 handleSocketLoss(config, webSocket)
             }
         })
@@ -344,6 +365,8 @@ class BuddyWebSocketClient(
     }
 
     companion object {
+        private const val TAG = "BuddyWebSocket"
+
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)

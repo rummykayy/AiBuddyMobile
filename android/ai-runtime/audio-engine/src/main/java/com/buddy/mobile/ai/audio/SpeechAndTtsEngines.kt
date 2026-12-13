@@ -11,6 +11,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -391,67 +392,81 @@ class AndroidTextToSpeechEngine @Inject constructor(
         val tempFile = File.createTempFile("buddy_tts_", ".wav", context.cacheDir)
 
         return try {
-            val synthResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
-                _isSpeaking.value = true
-                instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) = Unit
+            val synthResult = withTimeoutOrNull(15_000L) {
+                suspendCancellableCoroutine<Result<Unit>> { cont ->
+                    _isSpeaking.value = true
+                    instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) = Unit
 
-                    override fun onDone(id: String?) {
-                        if (id == utteranceId) {
-                            _isSpeaking.value = false
-                            if (cont.isActive) cont.resume(Result.success(Unit))
-                        }
-                    }
-
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) {
-                        if (id == utteranceId) {
-                            _isSpeaking.value = false
-                            if (cont.isActive) {
-                                cont.resume(Result.failure(IllegalStateException("TTS synthesis failed")))
+                        override fun onDone(id: String?) {
+                            if (id == utteranceId) {
+                                _isSpeaking.value = false
+                                if (cont.isActive) cont.resume(Result.success(Unit))
                             }
                         }
-                    }
 
-                    override fun onError(id: String?, errorCode: Int) {
-                        if (id == utteranceId) {
-                            _isSpeaking.value = false
-                            if (cont.isActive) {
-                                cont.resume(Result.failure(IllegalStateException("TTS synthesis failed: $errorCode")))
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            if (id == utteranceId) {
+                                _isSpeaking.value = false
+                                if (cont.isActive) {
+                                    cont.resume(Result.failure(IllegalStateException("TTS synthesis failed")))
+                                }
                             }
                         }
-                    }
 
-                    override fun onStop(id: String?, interrupted: Boolean) {
-                        if (id == utteranceId) {
-                            _isSpeaking.value = false
-                            if (cont.isActive) {
-                                cont.resume(Result.failure(IllegalStateException("TTS synthesis interrupted")))
+                        override fun onError(id: String?, errorCode: Int) {
+                            if (id == utteranceId) {
+                                _isSpeaking.value = false
+                                if (cont.isActive) {
+                                    cont.resume(Result.failure(IllegalStateException("TTS synthesis failed: $errorCode")))
+                                }
                             }
                         }
-                    }
-                })
 
-                cont.invokeOnCancellation {
-                    stop()
+                        override fun onStop(id: String?, interrupted: Boolean) {
+                            if (id == utteranceId) {
+                                _isSpeaking.value = false
+                                if (cont.isActive) {
+                                    cont.resume(Result.failure(IllegalStateException("TTS synthesis interrupted")))
+                                }
+                            }
+                        }
+                    })
+
+                    cont.invokeOnCancellation {
+                        stop()
+                    }
+
+                    val res = instance.synthesizeToFile(text, Bundle(), tempFile, utteranceId)
+                    if (res != TextToSpeech.SUCCESS) {
+                        _isSpeaking.value = false
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(IllegalStateException("synthesizeToFile failed: $res")))
+                        }
+                    }
                 }
-
-                val res = instance.synthesizeToFile(text, Bundle(), tempFile, utteranceId)
-                if (res != TextToSpeech.SUCCESS) {
-                    _isSpeaking.value = false
-                    if (cont.isActive) {
-                        cont.resume(Result.failure(IllegalStateException("synthesizeToFile failed: $res")))
-                    }
-                }
+            } ?: run {
+                _isSpeaking.value = false
+                stop()
+                runCatching { Log.w("AndroidTtsEngine", "synthesizeToFile timed out after 15s") }
+                Result.failure(IllegalStateException("TTS synthesizeToFile timed out"))
             }
 
             synthResult.map {
                 val wavBytes = tempFile.readBytes()
-                convertWavToPcm16(
+                val pcm = convertWavToPcm16(
                     wavBytes = wavBytes,
                     targetSampleRateHz = format.sampleRateHz,
                     targetChannels = format.channels
                 )
+                runCatching {
+                    Log.i(
+                        "AndroidTtsEngine",
+                        "Synthesized WAV=${wavBytes.size}B -> PCM=${pcm.size}B (${format.sampleRateHz}Hz ch=${format.channels})"
+                    )
+                }
+                pcm
             }
         } finally {
             runCatching { tempFile.delete() }
@@ -558,14 +573,25 @@ class AndroidTextToSpeechEngine @Inject constructor(
             if (dataStart < 0 || dataEnd <= dataStart) {
                 return stripWavHeader(wavBytes)
             }
-            if (audioFormat != 1 || bitsPerSample != 16 || numChannels <= 0 || sourceSampleRate <= 0) {
+            if (numChannels <= 0 || sourceSampleRate <= 0) {
                 return wavBytes.copyOfRange(dataStart, dataEnd)
             }
-            if (sourceSampleRate == targetSampleRateHz && numChannels == targetChannels) {
+            if (audioFormat == 1 && bitsPerSample == 16 &&
+                sourceSampleRate == targetSampleRateHz && numChannels == targetChannels
+            ) {
                 return wavBytes.copyOfRange(dataStart, dataEnd)
             }
 
-            val bytesPerSourceFrame = numChannels * 2
+            val bytesPerSample = when {
+                audioFormat == 1 && bitsPerSample == 8 -> 1
+                audioFormat == 1 && bitsPerSample == 16 -> 2
+                audioFormat == 1 && bitsPerSample == 24 -> 3
+                audioFormat == 1 && bitsPerSample == 32 -> 4
+                audioFormat == 3 && bitsPerSample == 32 -> 4
+                else -> return wavBytes.copyOfRange(dataStart, dataEnd)
+            }
+
+            val bytesPerSourceFrame = numChannels * bytesPerSample
             val sourceFrameCount = (dataEnd - dataStart) / bytesPerSourceFrame
             if (sourceFrameCount <= 0) return ByteArray(0)
 
@@ -575,7 +601,22 @@ class AndroidTextToSpeechEngine @Inject constructor(
             for (i in 0 until sourceFrameCount) {
                 var sum = 0
                 for (ch in 0 until numChannels) {
-                    sum += dataBuf.short.toInt()
+                    val sample16 = when {
+                        audioFormat == 3 && bitsPerSample == 32 ->
+                            (dataBuf.float.coerceIn(-1f, 1f) * 32767f).toInt()
+                        bitsPerSample == 8 ->
+                            ((dataBuf.get().toInt() and 0xFF) - 128) shl 8
+                        bitsPerSample == 24 -> {
+                            val b0 = dataBuf.get().toInt() and 0xFF
+                            val b1 = dataBuf.get().toInt() and 0xFF
+                            val b2 = dataBuf.get().toInt()
+                            ((b2 shl 16) or (b1 shl 8) or b0) shr 8
+                        }
+                        bitsPerSample == 32 ->
+                            dataBuf.int shr 16
+                        else -> dataBuf.short.toInt()
+                    }
+                    sum += sample16
                 }
                 monoSamples[i] = (sum / numChannels).coerceIn(-32768, 32767).toShort()
             }

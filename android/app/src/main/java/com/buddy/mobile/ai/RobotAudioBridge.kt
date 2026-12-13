@@ -1,5 +1,6 @@
 package com.buddy.mobile.ai
 
+import android.util.Log
 import com.buddy.mobile.ai.audio.AudioPipeline
 import com.buddy.mobile.ai.audio.AudioPipelineEvent
 import com.buddy.mobile.ai.audio.AudioRoutingConfig
@@ -55,6 +56,9 @@ class RobotAudioBridge @Inject constructor(
                             if (activeOutboundStreamId == null) {
                                 val streamId = "tts-${event.robotId}-${System.currentTimeMillis()}"
                                 activeOutboundStreamId = streamId
+                                runCatching {
+                                    Log.i("RobotAudioBridge", "AUDIO_START phone_to_robot stream=$streamId")
+                                }
                                 val startPayload = ProtocolSerializer.encodePayload(
                                     AudioStartPayload(
                                         streamId = streamId,
@@ -63,9 +67,23 @@ class RobotAudioBridge @Inject constructor(
                                 )
                                 webSocketClient.sendEnvelope(BuddyMessageTypes.AUDIO_START, startPayload)
                             }
+                            if (event.frame.sequence == 0L) {
+                                runCatching {
+                                    Log.i(
+                                        "RobotAudioBridge",
+                                        "Sending first outbound frame bytes=${event.frame.audioBytes.size}"
+                                    )
+                                }
+                            }
                             webSocketClient.enqueueAudioFrame(event.frame)
                             if (event.frame.isLastFrame) {
                                 activeOutboundStreamId?.let { streamId ->
+                                    runCatching {
+                                        Log.i(
+                                            "RobotAudioBridge",
+                                            "AUDIO_END phone_to_robot stream=$streamId seq=${event.frame.sequence}"
+                                        )
+                                    }
                                     val endPayload = ProtocolSerializer.encodePayload(
                                         AudioEndPayload(streamId = streamId, reason = "completed")
                                     )
@@ -74,11 +92,20 @@ class RobotAudioBridge @Inject constructor(
                                 activeOutboundStreamId = null
                             }
                         } else {
+                            if (event.frame.sequence == 0L) {
+                                runCatching {
+                                    Log.w(
+                                        "RobotAudioBridge",
+                                        "Dropped robot speaker audio: WS=${webSocketClient.connectionState.value}"
+                                    )
+                                }
+                            }
                             activeOutboundStreamId = null
                         }
                     }
 
                     is AudioPipelineEvent.BargeInTriggered -> {
+                        runCatching { Log.i("RobotAudioBridge", "Barge-in triggered: ${event.reason}") }
                         webSocketClient.clearOutboundAudioQueue()
                         activeOutboundStreamId?.let { streamId ->
                             if (webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED) {

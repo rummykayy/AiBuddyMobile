@@ -80,10 +80,14 @@ unsigned long micStreamStartMs = 0;
 unsigned long lastPhoneHeartbeatMs = 0;
 unsigned long lastSpeakerAudioMs = 0;
 bool speakerStreamActive = false;
+uint32_t speakerRxFrames = 0;
+uint32_t speakerRxBytes = 0;
 uint32_t outboundSeq = 1;
 bool mdnsStarted = false;
 bool wsStarted = false;
 
+BLEServer buddyBleServer;
+bool bleServerReady = false;
 bool bleAuthenticated = false;
 uint8_t bleSessionKey32[32] = {0};
 BLECharacteristic charPairingChallenge;
@@ -141,7 +145,7 @@ static void sendEnvelope(uint8_t clientNum, const char *sessionId, const char *t
     doc["message_id"] = String(millis()) + "-" + String(outboundSeq);
     doc["sequence"] = outboundSeq++;
     doc["type"] = type;
-    doc["timestamp"] = millis() / 1000UL;
+    doc["timestamp"] = (millis() / 1000UL) + 1UL;
     doc["payload"] = payloadDoc.as<JsonVariant>();
 
     String out;
@@ -219,6 +223,10 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
             robotMicStreaming = false;
             speakerStreamActive = false;
             updateBleStatusCharacteristic();
+            if (bleServerReady) {
+                buddyBleServer.advertiseOnDisconnect(true);
+                BLE.startAdvertising();
+            }
             onBuddyFallbackToEsp32Offline();
             break;
         case WStype_BIN:
@@ -226,9 +234,16 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
             if (length > 16 && payload[0] == 0x42 && payload[1] == 0x44 && payload[2] == 1) {
                 speakerStreamActive = true;
                 lastSpeakerAudioMs = millis();
+                speakerRxFrames++;
+                speakerRxBytes += (uint32_t)(length - 16);
+                if (speakerRxFrames == 1) {
+                    Serial.printf("[BuddyBridge] Speaker RX active (first payload=%u bytes)\n", (unsigned)(length - 16));
+                }
                 onBuddySpeakerPcm16(payload + 16, length - 16);
                 if ((payload[3] & 0x01) != 0) {
                     speakerStreamActive = false;
+                    Serial.printf("[BuddyBridge] Speaker RX stream done (frames=%u bytes=%u)\n",
+                                  (unsigned)speakerRxFrames, (unsigned)speakerRxBytes);
                 }
             }
             break;
@@ -248,6 +263,11 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
                 activeSessionId = sessionId;
                 phoneSessionActive = true;
                 updateBleStatusCharacteristic();
+                // Pause BLE advertising during active Wi-Fi WebSocket session to prevent 2.4 GHz radio stalls.
+                if (bleServerReady) {
+                    buddyBleServer.advertiseOnDisconnect(false);
+                    BLE.stopAdvertising();
+                }
                 JsonDocument status;
                 status["battery_percent"] = 100;
                 status["wifi_rssi"] = WiFi.RSSI();
@@ -261,6 +281,10 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
                 robotMicStreaming = false;
                 speakerStreamActive = false;
                 updateBleStatusCharacteristic();
+                if (bleServerReady) {
+                    buddyBleServer.advertiseOnDisconnect(true);
+                    BLE.startAdvertising();
+                }
                 onBuddyFallbackToEsp32Offline();
             } else if (strcmp(msgType, "audio.start") == 0) {
                 const char *streamId = env["payload"]["stream_id"] | "";
@@ -275,12 +299,20 @@ static void handleWsEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t l
                 } else if (strcmp(direction, "phone_to_robot") == 0) {
                     speakerStreamActive = true;
                     lastSpeakerAudioMs = millis();
+                    speakerRxFrames = 0;
+                    speakerRxBytes = 0;
                 }
                 onBuddyAudioStart(streamId, direction, sampleRateHz, channels);
             } else if (strcmp(msgType, "audio.end") == 0) {
                 const char *streamId = env["payload"]["stream_id"] | "";
                 const char *reason = env["payload"]["reason"] | "completed";
                 onBuddyAudioEnd(streamId, reason);
+                if (speakerRxFrames > 0) {
+                    Serial.printf("[BuddyBridge] Speaker RX ended (frames=%u bytes=%u)\n",
+                                  (unsigned)speakerRxFrames, (unsigned)speakerRxBytes);
+                    speakerRxFrames = 0;
+                    speakerRxBytes = 0;
+                }
                 speakerStreamActive = false;
                 if (robotMicStreaming && (strlen(streamId) == 0 || hashStreamId(streamId) == micStreamIdHash)) {
                     sendBuddyMicPcm16(nullptr, 0, true);
@@ -448,16 +480,17 @@ void setupBuddyBridgeBle() {
         return;
     }
 
-    BLEServer server = BLE.createServer();
-    server.onDisconnect([](BLEServer &s, const BLEConnInfo &conn, uint8_t reason) {
+    buddyBleServer = BLE.createServer();
+    bleServerReady = true;
+    buddyBleServer.onDisconnect([](BLEServer &s, const BLEConnInfo &conn, uint8_t reason) {
         (void)s;
         (void)conn;
         (void)reason;
         bleAuthenticated = false;
     });
-    server.advertiseOnDisconnect(true);
+    buddyBleServer.advertiseOnDisconnect(true);
 
-    BLEService svc = server.createService(BUDDY_SERVICE_UUID);
+    BLEService svc = buddyBleServer.createService(BUDDY_SERVICE_UUID);
 
     BLECharacteristic devInfo = svc.createCharacteristic(
         CHAR_DEVICE_INFO_UUID,
@@ -518,7 +551,7 @@ void setupBuddyBridgeBle() {
     );
     wifiProv.onWrite(handleBleWifiProvisionWrite);
 
-    server.start();
+    buddyBleServer.start();
     BLEAdvertising adv = BLE.getAdvertising();
     adv.addServiceUUID(BUDDY_SERVICE_UUID);
     adv.setName(BUDDY_ROBOT_ID);
@@ -692,6 +725,18 @@ static void handleBootButtonAndSerial() {
             for (int i = 0; i < n; i++) {
                 Serial.printf("  %d: %s (%d dBm)\n", i + 1, WiFi.SSID(i).c_str(), WiFi.RSSI(i));
             }
+        } else if (cmd == "beep") {
+            Serial.println("[BuddyBridge] Playing 440Hz->660Hz speaker chime...");
+            int16_t chime[320];
+            for (int blk = 0; blk < 20; blk++) {
+                float freq = (blk < 10) ? 440.0f : 660.0f;
+                for (int i = 0; i < 320; i++) {
+                    float t = (float)(blk * 320 + i) / 16000.0f;
+                    chime[i] = (int16_t)(9000.0f * sinf(6.2831853f * freq * t));
+                }
+                onBuddySpeakerPcm16((const uint8_t *)chime, sizeof(chime));
+            }
+            Serial.println("[BuddyBridge] Speaker chime complete.");
         } else if (cmd.startsWith("wifi ")) {
             int sep = cmd.lastIndexOf(' ');
             if (sep > 5) {
