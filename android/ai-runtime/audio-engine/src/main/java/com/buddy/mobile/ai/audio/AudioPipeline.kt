@@ -225,7 +225,7 @@ class AudioPipeline(
                     ByteArray(0)
                 }
             }
-            if ((decision.type == VadEventType.SPEECH_END && capturedAudio.size >= 6400) ||
+            if ((decision.type == VadEventType.SPEECH_END && capturedAudio.size >= 19_200) ||
                 ((forceFinalize || reachedMaxCap) && capturedAudio.isNotEmpty())
             ) {
                 if (!sttInFlight.compareAndSet(false, true)) {

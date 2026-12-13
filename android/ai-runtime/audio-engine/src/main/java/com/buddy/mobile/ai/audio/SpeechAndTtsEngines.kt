@@ -192,7 +192,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
         val capturedPartial = AtomicReference("")
         val bytesPerSecond = (format.sampleRateHz * format.channels * 2).coerceAtLeast(1)
         val audioDurationMs = (pcm16Audio.size * 1000L) / bytesPerSecond
-        val totalTimeoutMs = maxOf(18_000L, audioDurationMs + 10_000L)
+        val totalTimeoutMs = maxOf(22_000L, audioDurationMs + 10_000L)
 
         val writerJob = ioScope.launch {
             runCatching {
@@ -203,7 +203,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         if (recognitionFinished.isCompleted) return@use
                         out.write(ByteArray(frameBytes))
                         out.flush()
-                        delay(12L)
+                        delay(20L)
                     }
                     var offset = 0
                     while (offset < pcm16Audio.size && !recognitionFinished.isCompleted) {
@@ -211,20 +211,15 @@ class AndroidSpeechToTextEngine @Inject constructor(
                         out.write(pcm16Audio, offset, end - offset)
                         out.flush()
                         offset = end
-                        delay(12L)
+                        delay(20L)
                     }
-                    repeat(30) { // 600ms trailing silence
+                    repeat(60) { // 1200ms trailing silence
                         if (recognitionFinished.isCompleted) return@use
                         out.write(ByteArray(frameBytes))
                         out.flush()
-                        delay(12L)
+                        delay(20L)
                     }
-                    if (!recognitionFinished.isCompleted) {
-                        withContext(Dispatchers.Main.immediate) {
-                            runCatching { recognizerRef.get()?.stopListening() }
-                        }
-                    }
-                    withTimeoutOrNull(4_000L) { recognitionFinished.await() }
+                    withTimeoutOrNull(6_000L) { recognitionFinished.await() }
                 }
             }.onFailure {
                 runCatching { writePfd.close() }
