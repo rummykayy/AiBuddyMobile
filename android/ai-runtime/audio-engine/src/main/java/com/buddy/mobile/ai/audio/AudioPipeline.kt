@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -67,6 +68,7 @@ class AudioPipeline(
     val events: Flow<AudioPipelineEvent> = _events.asSharedFlow()
 
     @Volatile private var activeSpeechJob: Job? = null
+    private val sttInFlight = AtomicBoolean(false)
 
     /**
      * Explicitly configures audio source and sink for a single active robot stream
@@ -223,49 +225,66 @@ class AudioPipeline(
                     ByteArray(0)
                 }
             }
-            if (capturedAudio.isNotEmpty()) {
-                setState(AudioPipelineState.TRANSCRIBING)
-                val sttStartMs = System.currentTimeMillis()
-                val transcriptResult = sttEngine.transcribeUtterance(capturedAudio, routing.format)
-                val elapsedMs = System.currentTimeMillis() - sttStartMs
-                transcriptResult.fold(
-                    onSuccess = { text ->
-                        BuddyTraceBus.record(
-                            category = TraceCategory.STT,
-                            title = if (text.isNotBlank()) "STT Recognized" else "STT Empty Result",
-                            detail = "lang=${routing.format.languageTag} bytes=${capturedAudio.size} elapsed=${elapsedMs}ms text=\"$text\"",
-                            level = if (text.isNotBlank()) TraceLevel.INFO else TraceLevel.WARN,
-                            robotId = robotId
-                        )
-                        if (text.isNotBlank()) {
-                            _events.tryEmit(AudioPipelineEvent.TranscriptReady(robotId, text, isFinal = true))
-                        } else {
-                            _events.tryEmit(
-                                AudioPipelineEvent.StreamError(
-                                    robotId,
-                                    "Didn't catch clear speech from mic (${routing.format.languageTag})"
-                                )
-                            )
-                        }
-                    },
-                    onFailure = { error ->
-                        BuddyTraceBus.record(
-                            category = TraceCategory.STT,
-                            title = "STT Failed",
-                            detail = "${error.message} (${capturedAudio.size}B, ${elapsedMs}ms)",
-                            level = TraceLevel.ERROR,
-                            robotId = robotId
-                        )
-                        _events.tryEmit(
-                            AudioPipelineEvent.StreamError(
-                                robotId,
-                                error.message ?: "Speech transcription failed"
-                            )
-                        )
-                    }
+            if ((decision.type == VadEventType.SPEECH_END && capturedAudio.size >= 6400) ||
+                ((forceFinalize || reachedMaxCap) && capturedAudio.isNotEmpty())
+            ) {
+                if (!sttInFlight.compareAndSet(false, true)) {
+                    return
+                }
+                BuddyTraceBus.record(
+                    category = TraceCategory.AUDIO_MIC,
+                    title = "VAD Speech End -> STT",
+                    detail = "bytes=${capturedAudio.size} forced=$forceFinalize maxCap=$reachedMaxCap",
+                    robotId = robotId
                 )
-                if (_activeRouting.value != null && _state.value == AudioPipelineState.TRANSCRIBING) {
-                    setState(AudioPipelineState.LISTENING)
+                setState(AudioPipelineState.TRANSCRIBING)
+                scope.launch {
+                    try {
+                        val sttStartMs = System.currentTimeMillis()
+                        val transcriptResult = sttEngine.transcribeUtterance(capturedAudio, routing.format)
+                        val elapsedMs = System.currentTimeMillis() - sttStartMs
+                        transcriptResult.fold(
+                            onSuccess = { text ->
+                                BuddyTraceBus.record(
+                                    category = TraceCategory.STT,
+                                    title = if (text.isNotBlank()) "STT Recognized" else "STT Empty Result",
+                                    detail = "lang=${routing.format.languageTag} bytes=${capturedAudio.size} elapsed=${elapsedMs}ms text=\"$text\"",
+                                    level = if (text.isNotBlank()) TraceLevel.INFO else TraceLevel.WARN,
+                                    robotId = robotId
+                                )
+                                if (text.isNotBlank()) {
+                                    _events.tryEmit(AudioPipelineEvent.TranscriptReady(robotId, text, isFinal = true))
+                                } else {
+                                    _events.tryEmit(
+                                        AudioPipelineEvent.StreamError(
+                                            robotId,
+                                            "Didn't catch clear speech from mic (${routing.format.languageTag})"
+                                        )
+                                    )
+                                }
+                            },
+                            onFailure = { error ->
+                                BuddyTraceBus.record(
+                                    category = TraceCategory.STT,
+                                    title = "STT Failed",
+                                    detail = "${error.message} (${capturedAudio.size}B, ${elapsedMs}ms)",
+                                    level = TraceLevel.ERROR,
+                                    robotId = robotId
+                                )
+                                _events.tryEmit(
+                                    AudioPipelineEvent.StreamError(
+                                        robotId,
+                                        error.message ?: "Speech transcription failed"
+                                    )
+                                )
+                            }
+                        )
+                    } finally {
+                        sttInFlight.set(false)
+                        if (_activeRouting.value != null && _state.value == AudioPipelineState.TRANSCRIBING) {
+                            setState(AudioPipelineState.LISTENING)
+                        }
+                    }
                 }
             } else if (forceFinalize && routing.source == AudioSource.ROBOT_MIC_WIFI) {
                 BuddyTraceBus.record(

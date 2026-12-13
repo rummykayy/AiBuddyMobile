@@ -130,6 +130,7 @@ class AndroidSpeechToTextEngine @Inject constructor(
 ) : SpeechToTextEngine {
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val unsupportedOnDeviceTags = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override val isOfflineCapable: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -148,7 +149,8 @@ class AndroidSpeechToTextEngine @Inject constructor(
             )
         }
 
-        val hasOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val hasOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context) &&
+            !unsupportedOnDeviceTags.contains(format.languageTag)
         val hasStandard = SpeechRecognizer.isRecognitionAvailable(context)
         BuddyTraceBus.record(
             category = TraceCategory.STT,
@@ -164,6 +166,10 @@ class AndroidSpeechToTextEngine @Inject constructor(
             val recognized = onDeviceResult.getOrNull().orEmpty()
             if (recognized.isNotBlank() || !hasStandard) {
                 return onDeviceResult
+            }
+            val errMsg = onDeviceResult.exceptionOrNull()?.message.orEmpty()
+            if (errMsg.contains("code=13") || errMsg.contains("code=12")) {
+                unsupportedOnDeviceTags.add(format.languageTag)
             }
             BuddyTraceBus.record(
                 category = TraceCategory.STT,
@@ -220,9 +226,23 @@ class AndroidSpeechToTextEngine @Inject constructor(
                     recognizer = created
 
                     suspendCancellableCoroutine<Result<String>> { cont ->
+                        val engineTag = if (useOnDevice) "onDevice" else "platform"
                         created.setRecognitionListener(object : RecognitionListener {
-                            override fun onReadyForSpeech(params: Bundle?) = Unit
-                            override fun onBeginningOfSpeech() = Unit
+                            override fun onReadyForSpeech(params: Bundle?) {
+                                BuddyTraceBus.record(
+                                    category = TraceCategory.STT,
+                                    title = "STT Ready ($engineTag)",
+                                    detail = "lang=${format.languageTag}",
+                                    level = TraceLevel.DEBUG
+                                )
+                            }
+                            override fun onBeginningOfSpeech() {
+                                BuddyTraceBus.record(
+                                    category = TraceCategory.STT,
+                                    title = "STT Speech Detected ($engineTag)",
+                                    level = TraceLevel.DEBUG
+                                )
+                            }
                             override fun onRmsChanged(rmsdB: Float) = Unit
                             override fun onBufferReceived(buffer: ByteArray?) = Unit
                             override fun onEndOfSpeech() = Unit
@@ -239,6 +259,12 @@ class AndroidSpeechToTextEngine @Inject constructor(
                             }
 
                             override fun onError(error: Int) {
+                                BuddyTraceBus.record(
+                                    category = TraceCategory.STT,
+                                    title = "STT Callback Error ($engineTag)",
+                                    detail = "errorCode=$error lang=${format.languageTag}",
+                                    level = if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) TraceLevel.WARN else TraceLevel.ERROR
+                                )
                                 if (!cont.isActive) return
                                 if (error == SpeechRecognizer.ERROR_NO_MATCH ||
                                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT

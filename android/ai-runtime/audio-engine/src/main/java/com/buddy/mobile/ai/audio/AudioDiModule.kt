@@ -22,6 +22,11 @@ abstract class AudioDiModule {
     companion object {
         @Provides
         @Singleton
-        fun provideVoiceActivityDetector(): VoiceActivityDetector = EnergyFrameVadDetector()
+        fun provideVoiceActivityDetector(): VoiceActivityDetector = EnergyFrameVadDetector(
+            speechRmsThreshold = 350.0,
+            startTriggerFrames = 3,
+            hangoverSilenceFrames = 25,
+            adaptiveNoiseFloor = true
+        )
     }
 }

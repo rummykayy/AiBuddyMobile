@@ -7,6 +7,9 @@ import com.buddy.mobile.ai.audio.AudioPipelineEvent
 import com.buddy.mobile.ai.audio.AudioRoutingConfig
 import com.buddy.mobile.ai.audio.AudioSink
 import com.buddy.mobile.ai.audio.AudioSource
+import com.buddy.mobile.ai.conversation.ConversationInput
+import com.buddy.mobile.ai.conversation.ConversationRouteResult
+import com.buddy.mobile.ai.conversation.ConversationRouter
 import com.buddy.mobile.ai.conversation.RobotConnectionMode
 import com.buddy.mobile.ai.conversation.RobotManager
 import com.buddy.mobile.connectivity.protocol.AudioEndPayload
@@ -23,8 +26,10 @@ import com.buddy.mobile.feature.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -40,13 +45,18 @@ class RobotAudioBridge @Inject constructor(
     private val audioPipeline: AudioPipeline,
     private val webSocketClient: BuddyWebSocketClient,
     private val robotManager: RobotManager,
+    private val conversationRouter: ConversationRouter,
     private val settingsRepository: SettingsRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val started = AtomicBoolean(false)
+    private val inboundFrameCounter = AtomicLong(0L)
 
     @Volatile
     private var activeOutboundStreamId: String? = null
+
+    @Volatile
+    private var activeInboundMicStreamId: String? = null
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -134,6 +144,25 @@ class RobotAudioBridge @Inject constructor(
                         activeOutboundStreamId = null
                     }
 
+                    is AudioPipelineEvent.TranscriptReady -> {
+                        if (event.isFinal && event.text.isNotBlank()) {
+                            BuddyTraceBus.record(
+                                category = TraceCategory.AI_WEB,
+                                title = "Routing ESP32 Voice -> AI",
+                                detail = "\"${event.text}\"",
+                                robotId = event.robotId
+                            )
+                            scope.launch {
+                                val res = conversationRouter.route(
+                                    ConversationInput(robotId = event.robotId, text = event.text)
+                                )
+                                if (res is ConversationRouteResult.AiReply) {
+                                    audioPipeline.speakResponse(event.robotId, res.text)
+                                }
+                            }
+                        }
+                    }
+
                     else -> Unit
                 }
             }
@@ -142,9 +171,18 @@ class RobotAudioBridge @Inject constructor(
         // 2. Inbound ESP32-S3 mic frames -> AudioPipeline
         scope.launch {
             webSocketClient.inboundAudio.collect { frame ->
+                val count = inboundFrameCounter.incrementAndGet()
                 val robotId = robotManager.activeRobotId.value
                     ?: robotManager.robots.value.keys.firstOrNull()
                     ?: return@collect
+                if (count == 1L || count % 100L == 0L) {
+                    BuddyTraceBus.record(
+                        category = TraceCategory.AUDIO_MIC,
+                        title = "Phone WebSocket RX audio #$count",
+                        detail = "seq=${frame.sequence} bytes=${frame.audioBytes.size} last=${frame.isLastFrame}",
+                        robotId = robotId
+                    )
+                }
                 if (audioPipeline.activeRouting.value?.robotId != robotId) {
                     configureRoutingForRobot(robotId)
                 }
@@ -187,8 +225,47 @@ class RobotAudioBridge @Inject constructor(
                     connState == WebSocketConnectionState.DISCONNECTED
                 ) {
                     activeOutboundStreamId = null
+                    activeInboundMicStreamId = null
                 }
             }
+        }
+
+        // 5. Auto-start/stop continuous hands-free ESP32 mic streaming when ROBOT_MIC_WIFI is active over WS
+        scope.launch {
+            combine(
+                webSocketClient.connectionState,
+                audioPipeline.activeRouting
+            ) { connState, routing -> connState to routing }
+                .collect { (connState, routing) ->
+                    val shouldStream = connState == WebSocketConnectionState.CONNECTED &&
+                        routing?.source == AudioSource.ROBOT_MIC_WIFI &&
+                        routing.robotId != "buddy-phone-local"
+                    if (shouldStream && activeInboundMicStreamId == null) {
+                        val streamId = "mic-auto-${routing!!.robotId}-${System.currentTimeMillis()}"
+                        val startPayload = ProtocolSerializer.encodePayload(
+                            AudioStartPayload(streamId = streamId, direction = "robot_to_phone")
+                        )
+                        if (webSocketClient.sendEnvelope(BuddyMessageTypes.AUDIO_START, startPayload) != null) {
+                            activeInboundMicStreamId = streamId
+                            inboundFrameCounter.set(0L)
+                            BuddyTraceBus.record(
+                                category = TraceCategory.AUDIO_MIC,
+                                title = "Auto-started ESP32 Mic stream",
+                                detail = "stream=$streamId (${routing.format.languageTag})",
+                                robotId = routing.robotId
+                            )
+                        }
+                    } else if (!shouldStream && activeInboundMicStreamId != null) {
+                        val oldId = activeInboundMicStreamId
+                        activeInboundMicStreamId = null
+                        if (connState == WebSocketConnectionState.CONNECTED && oldId != null) {
+                            val endPayload = ProtocolSerializer.encodePayload(
+                                AudioEndPayload(streamId = oldId, reason = "routing_changed")
+                            )
+                            webSocketClient.sendEnvelope(BuddyMessageTypes.AUDIO_END, endPayload)
+                        }
+                    }
+                }
         }
     }
 

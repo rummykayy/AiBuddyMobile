@@ -689,8 +689,8 @@ static void pumpBuddyMicFrame() {
             int32_t l = rawStereo[i * 2];
             int32_t r = rawStereo[i * 2 + 1];
             int32_t s = (l != 0) ? l : r;
-            // Shift 24-bit INMP441 sample with +6 dB voice gain and 1st-order DC high-pass filter
-            float x = (float)(s >> 13);
+            // Shift 24-bit INMP441 sample without clipping and apply 1st-order DC high-pass filter
+            float x = (float)(s >> 14);
             float y = x - dcXPrev + 0.995f * dcYPrev;
             dcXPrev = x;
             dcYPrev = y;

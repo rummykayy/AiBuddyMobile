@@ -27,9 +27,10 @@ interface VoiceActivityDetector {
  * Lightweight deterministic PCM-16 RMS energy VAD with hysteresis (start confirmation + hangover).
  */
 class EnergyFrameVadDetector(
-    private val speechRmsThreshold: Double = 220.0,
+    private val speechRmsThreshold: Double = 250.0,
     private val startTriggerFrames: Int = 2,
-    private val hangoverSilenceFrames: Int = 25
+    private val hangoverSilenceFrames: Int = 25,
+    private val adaptiveNoiseFloor: Boolean = false
 ) : VoiceActivityDetector {
     init {
         require(speechRmsThreshold > 0.0) { "speechRmsThreshold must be positive" }
@@ -40,10 +41,39 @@ class EnergyFrameVadDetector(
     private var speechActive: Boolean = false
     private var consecutiveSpeechFrames: Int = 0
     private var consecutiveSilenceFrames: Int = 0
+    private var frameCounter: Int = 0
+    private var noiseFloorRms: Double = 600.0
+    private var noiseFloorSeeded: Boolean = false
+
+    val currentNoiseFloor: Double get() = noiseFloorRms
 
     override fun processPcm16Frame(pcmBytes: ByteArray): VadDecision {
         val rms = computePcm16Rms(pcmBytes)
-        val isFrameSpeech = rms >= speechRmsThreshold
+        frameCounter++
+
+        if (adaptiveNoiseFloor) {
+            // Skip initial 100ms (5 frames) while ESP32 DC high-pass filter settles
+            if (frameCounter <= 5) {
+                return VadDecision(VadEventType.SILENCE, rms, speechActive = false)
+            }
+            if (!noiseFloorSeeded) {
+                noiseFloorRms = rms.coerceIn(150.0, 2500.0)
+                noiseFloorSeeded = true
+            }
+        }
+
+        val startThreshold = if (adaptiveNoiseFloor) {
+            maxOf(speechRmsThreshold, noiseFloorRms * 2.1 + 350.0)
+        } else {
+            speechRmsThreshold
+        }
+        val keepThreshold = if (adaptiveNoiseFloor) {
+            maxOf(speechRmsThreshold * 0.85, noiseFloorRms * 1.45 + 180.0)
+        } else {
+            speechRmsThreshold
+        }
+
+        val isFrameSpeech = rms >= (if (speechActive) keepThreshold else startThreshold)
 
         if (!speechActive) {
             if (isFrameSpeech) {
@@ -55,6 +85,9 @@ class EnergyFrameVadDetector(
                 }
             } else {
                 consecutiveSpeechFrames = 0
+                if (adaptiveNoiseFloor && rms > 1.0) {
+                    noiseFloorRms = (noiseFloorRms * 0.94 + rms * 0.06).coerceIn(150.0, 3500.0)
+                }
             }
             return VadDecision(VadEventType.SILENCE, rms, speechActive = false)
         } else {
@@ -78,6 +111,8 @@ class EnergyFrameVadDetector(
         speechActive = false
         consecutiveSpeechFrames = 0
         consecutiveSilenceFrames = 0
+        frameCounter = 0
+        noiseFloorSeeded = false
     }
 
     companion object {

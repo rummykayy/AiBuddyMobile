@@ -132,9 +132,13 @@ class ConversationViewModel @Inject constructor(
 
                     is AudioPipelineEvent.TranscriptReady -> {
                         if (event.isFinal) {
-                            activeRobotMicStreamId = null
-                            controls.update { it.copy(isMicListening = false, partialTranscript = null) }
-                            routeMessage(event.robotId, event.text, speakOutput = true)
+                            controls.update {
+                                it.copy(
+                                    isMicListening = false,
+                                    partialTranscript = null,
+                                    lastEventBanner = "Heard via Robot Mic: \"${event.text}\""
+                                )
+                            }
                         }
                     }
 
