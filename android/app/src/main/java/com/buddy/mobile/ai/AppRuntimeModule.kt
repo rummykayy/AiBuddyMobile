@@ -11,7 +11,9 @@ import com.buddy.mobile.ai.conversation.LocalGenerationEvent
 import com.buddy.mobile.ai.conversation.LocalInferenceGateway
 import com.buddy.mobile.ai.conversation.NetworkStatusProvider
 import com.buddy.mobile.ai.conversation.RobotCommandDispatcher
+import com.buddy.mobile.ai.conversation.RobotManager
 import com.buddy.mobile.ai.conversation.TurnRole
+import com.buddy.mobile.core.database.MemoryRepository
 import com.buddy.mobile.ai.inference.InferenceRequest
 import com.buddy.mobile.ai.inference.InferenceTokenEvent
 import com.buddy.mobile.ai.inference.LocalInferenceEngine
@@ -111,7 +113,9 @@ object AppRuntimeModule {
         inferenceScheduler: InferenceScheduler,
         localInferenceEngine: LocalInferenceEngine,
         liveWebGrounder: LiveWebGrounder,
-        networkStatusProvider: NetworkStatusProvider
+        networkStatusProvider: NetworkStatusProvider,
+        memoryRepository: MemoryRepository,
+        robotManager: RobotManager
     ): LocalInferenceGateway = object : LocalInferenceGateway {
         override val isLocalModelReady: Boolean
             get() = localInferenceEngine.activeModelInfo != null
@@ -144,6 +148,19 @@ object AppRuntimeModule {
                 return@flow
             }
 
+            // Recall up to 4 recent saved local memories cleanly inside the FINAL user turn so
+            // llama.cpp KV-cache prefix reuse across system prompt + history stays 100% intact.
+            val resolvedAccount = robotManager.getSessionState(robotId)?.accountId ?: "local"
+            val memorySnippet = runCatching {
+                memoryRepository.getRobotMemories(resolvedAccount, robotId)
+                    .filter { !it.isDeleted && it.content.isNotBlank() }
+                    .take(4)
+                    .joinToString("; ") {
+                        it.content.replace("<|", "").replace("|>", "").replace('\n', ' ').trim()
+                    }
+                    .take(280)
+            }.getOrDefault("")
+
             // Keep system prompt strictly invariant across turns so llama.cpp KV-cache prefix reuse
             // preserves both system prompt + surviving conversation turns without re-prefilling.
             val compactFacts = grounding.webFacts
@@ -160,6 +177,9 @@ object AppRuntimeModule {
                     append("<|im_start|>$roleTag\n${turn.text.take(200)}<|im_end|>\n")
                 }
                 append("<|im_start|>user\n")
+                if (memorySnippet.isNotBlank()) {
+                    append("[Saved memories: ").append(memorySnippet).append("]\n")
+                }
                 if (!compactFacts.isNullOrBlank()) {
                     append("[Fact: ").append(grounding.currentDateTimeLine).append(" — ")
                     append(compactFacts).append("]\n")

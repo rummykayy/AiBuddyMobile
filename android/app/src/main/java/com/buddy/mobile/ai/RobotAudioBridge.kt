@@ -31,6 +31,7 @@ import com.buddy.mobile.core.common.BuddyTraceBus
 import com.buddy.mobile.core.common.TraceCategory
 import com.buddy.mobile.core.common.TraceLevel
 import com.buddy.mobile.core.common.WakeWordCoordinator
+import com.buddy.mobile.core.common.MemoryFactParser
 import com.buddy.mobile.core.common.WakeWordDecision
 import com.buddy.mobile.core.database.MemoryCategory
 import com.buddy.mobile.core.database.MemoryRepository
@@ -281,10 +282,11 @@ class RobotAudioBridge @Inject constructor(
                                         level = TraceLevel.INFO,
                                         robotId = event.robotId
                                     )
-                                    extractMemoryFact(decision.query)?.let { fact ->
+                                    MemoryFactParser.extract(decision.query)?.let { fact ->
                                         scope.launch {
+                                            val resolvedAccount = robotManager.getSessionState(event.robotId)?.accountId ?: "local"
                                             memoryRepository.saveMemory(
-                                                accountId = "local-account",
+                                                accountId = resolvedAccount,
                                                 robotId = event.robotId,
                                                 category = MemoryCategory.LONG_TERM,
                                                 content = fact,
@@ -539,21 +541,5 @@ class RobotAudioBridge @Inject constructor(
                 format = AudioFormatConfig(languageTag = langTag, codec = codec)
             )
         )
-    }
-
-    private fun extractMemoryFact(rawQuery: String): String? {
-        val trimmed = rawQuery.trim()
-        val prefixes = listOf(
-            "remember that ",
-            "remember ",
-            "memorize that ",
-            "memorize ",
-            "save this ",
-            "save that ",
-            "note that ",
-            "நினைவில் கொள் "
-        )
-        val matched = prefixes.firstOrNull { trimmed.startsWith(it, ignoreCase = true) } ?: return null
-        return trimmed.substring(matched.length).trim().takeIf { it.length >= 3 }
     }
 }

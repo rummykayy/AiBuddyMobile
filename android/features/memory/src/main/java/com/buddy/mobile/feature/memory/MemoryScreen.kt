@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -170,7 +171,7 @@ fun MemoryScreen(
                             if (state.isSyncing) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
-                                    modifier = Modifier.height(18.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             } else {
                                 Icon(Icons.Default.CloudSync, contentDescription = null)

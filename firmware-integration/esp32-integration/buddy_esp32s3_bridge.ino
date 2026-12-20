@@ -705,7 +705,10 @@ static bool confirmBuddyOtaBootIfHealthy() {
     // Health checks: OPI PSRAM operational, critical FreeRTOS tasks alive, no critical battery fault
     const bool healthy = psramFound() &&
                          (ESP.getPsramSize() >= 4 * 1024 * 1024) &&
+#if BUDDY_ENABLE_I2S_AUDIO
                          (audioTaskHandle != nullptr) &&
+#endif
+                         (!buddyCritBattLatched) &&
                          (motionOledTaskHandle != nullptr);
     if (healthy) {
         if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
@@ -1723,6 +1726,8 @@ static void setupBuddyStandaloneI2s() {
             Serial.println("[BuddyAudio] INMP441 I2S0 RX initialized @ 16 kHz (SCK=4, WS=5, SD=6)");
         } else {
             Serial.println("[BuddyAudio] INMP441 I2S0 RX init FAILED");
+            i2s_del_channel(buddyRxChan);
+            buddyRxChan = nullptr;
         }
     }
 
@@ -1894,7 +1899,7 @@ static void buddyAudioTask(void *arg) {
                 }
                 if (nSamp > 0) hasSpkData = true;
             }
-        } else if (spkFlushTail && speakerStreamActive) {
+        } else if (spkFlushTail) {
             spkFlushTail = false;
             speakerStreamActive = false;
         }
@@ -2462,6 +2467,10 @@ static void handleWsTextPayload(uint8_t num, const uint8_t *payload, size_t leng
             sendBuddyMicPcm16(nullptr, 0, true);
             micUplinkRing.clear();
             robotMicStreaming = false;
+        } else if (robotMicStreaming && endHash == 0) {
+            sendBuddyMicPcm16(nullptr, 0, true);
+            micUplinkRing.clear();
+            robotMicStreaming = false;
         } else if (!isAdminMicEnd && !isPhoneMicEnd &&
                    (endHash == 0 || spkStreamIdHash == 0 || endHash == spkStreamIdHash)) {
             if (speakerRxFrames > 0) {
@@ -2470,11 +2479,8 @@ static void handleWsTextPayload(uint8_t num, const uint8_t *payload, size_t leng
                 speakerRxFrames = 0;
                 speakerRxBytes = 0;
             }
+            spkStreamIdHash = 0;
             spkFlushTail = true;
-        } else if (robotMicStreaming && strlen(streamId) == 0) {
-            sendBuddyMicPcm16(nullptr, 0, true);
-            micUplinkRing.clear();
-            robotMicStreaming = false;
         }
     } else if (strcmp(msgType, "connection.heartbeat") == 0) {
         JsonDocument hb;
@@ -2625,7 +2631,11 @@ static esp_err_t wssEndpointHandler(httpd_req_t *req) {
             } else if (wsPkt.type == HTTPD_WS_TYPE_BINARY) {
                 handleWsBinaryPayload((uint8_t)slot, buf, wsPkt.len);
             } else if (wsPkt.type == HTTPD_WS_TYPE_CLOSE) {
-                wssOnCloseFd(buddyWssServer, fd);
+                // httpd owns fd and invokes close_fn=wssOnCloseFd after close; do not double-close here.
+                if (buddyWssClients[slot] == fd) {
+                    buddyWssClients[slot] = -1;
+                    handleWsClientDisconnected((uint8_t)slot);
+                }
             }
         }
         free(buf);
@@ -2856,7 +2866,8 @@ static void handleBleWifiProvisionWrite(BLECharacteristic &chr, const BLEConnInf
 }
 
 void setupBuddyBridgeBle() {
-    BTStatus status = BLE.begin(BUDDY_ROBOT_ID);
+    static const char *MAVI_BLE_ADV_NAME = "MAVI-ESP32S3-01";
+    BTStatus status = BLE.begin(MAVI_BLE_ADV_NAME);
     if (!status) {
         Serial.printf("[BuddyBridge] BLE.begin failed: %s\n", status.toString());
         return;
@@ -2933,7 +2944,7 @@ void setupBuddyBridgeBle() {
     buddyBleServer.start();
     BLEAdvertising adv = BLE.getAdvertising();
     adv.addServiceUUID(BUDDY_SERVICE_UUID);
-    adv.setName(BUDDY_ROBOT_ID);
+    adv.setName("MAVI-ESP32S3-01");
     adv.setScanResponse(true);
     BLE.startAdvertising();
 }
@@ -3330,9 +3341,15 @@ void onBuddyFallbackToEsp32Offline() {
 
 void onBuddySpeakerPcm16(const uint8_t *pcm, size_t len, bool isLastFrame) {
 #if BUDDY_ENABLE_I2S_AUDIO
-    if (!pcm || len < 2) return;
-    spkJitterRing.push(pcm, len, true);
-    if (isLastFrame) spkFlushTail = true;
+    if (!pcm) return;
+    const size_t alignedLen = len & ~((size_t)1U);
+    if (alignedLen >= 2) {
+        spkJitterRing.push(pcm, alignedLen, true);
+    }
+    if (isLastFrame) {
+        spkStreamIdHash = 0;
+        spkFlushTail = true;
+    }
     if (audioTaskHandle) xTaskNotifyGive(audioTaskHandle);
 #else
     (void)pcm; (void)len; (void)isLastFrame;

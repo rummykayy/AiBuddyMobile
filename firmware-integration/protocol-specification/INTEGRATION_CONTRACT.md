@@ -1,4 +1,4 @@
-# ESP32-S3-N16R8 Firmware Integration Contract
+# MAVI AI — ESP32-S3-N16R8 Firmware Integration Contract
 
 ## 1. Verified Target Hardware & Firmware Location
 
@@ -12,10 +12,10 @@
 
 ## 2. Verified Hardware Pinout & Safety Constraints
 
-- **Compile-Time N16R8 Guard:** `buddyIsAllowedN16R8Gpio` + `static_assert` forbids `GPIO 26–37` (Flash/Octal PSRAM), `GPIO 19–20` (Native USB), `GPIO 43–44` (UART0), `GPIO 45–46` (critical strapping), `GPIO 0` (reserved for `BOOT` E-STOP button only), and duplicate pin assignments.
+- **Compile-Time N16R8 Guard:** `buddyIsAllowedN16R8Gpio` + `static_assert` forbids `GPIO 26–37` (Flash/Octal PSRAM), `GPIO 19–20` (Native USB), `GPIO 43–44` (UART0), `GPIO 45–46` (critical strapping), `GPIO 0` (reserved for `BOOT` E-STOP button only), and duplicate pin assignments. (`GPIO 3` is permitted for `BUDDY_MOTOR_IN2_PIN` unless `BUDDY_STRICT_FORBID_GPIO3 == 1`.)
 - **INMP441 Mic (`I2S_NUM_0` RX, 16 kHz):** `SCK = GPIO 4`, `WS = GPIO 5`, `SD = GPIO 6`
 - **MAX98357A Speaker (`I2S_NUM_1` TX, 16 kHz):** `BCLK = GPIO 7`, `LRC = GPIO 10`, `DIN = GPIO 11`
-- **1.3" SH1106/SSD1306 OLED (Hardware `Wire` I2C0 @ 400 kHz):** `SDA = GPIO 8`, `SCL = GPIO 9`, Addr `0x3C`
+- **1.3" SH1106/SSD1306 OLED (Hardware `Wire` I2C0 @ 100 kHz):** `SDA = GPIO 8`, `SCL = GPIO 9`, Addr `0x3C`
 - **L298N Dual H-Bridge (1 kHz LEDC PWM, 20 ms ramp):** Left `ENA = GPIO 1, IN1 = GPIO 2, IN2 = GPIO 3`; Right `ENB = GPIO 12, IN3 = GPIO 13, IN4 = GPIO 21`
 - **Optional HC-SR04 Ultrasonic (`CHANGE` ISR):** `TRIG = GPIO 18`, `ECHO = GPIO 38` (via 5V->3.3V resistor divider)
 - **Optional Battery Voltage ADC:** `VBAT = GPIO 14` (compile toggle `BUDDY_ENABLE_BATTERY_ADC`)

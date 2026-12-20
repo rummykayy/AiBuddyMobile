@@ -70,14 +70,14 @@ class MemoryViewModel @Inject constructor(
     }
 
     private fun observeAccountAndRobots() {
-        val initialAccount = tokenVault.getActiveAccountId() ?: "local-offline"
+        val initialAccount = tokenVault.getActiveAccountId() ?: "local"
         bindForAccount(initialAccount)
 
         viewModelScope.launch {
             accountDao.observeActiveAccount().collect { active ->
                 val resolvedAccount = tokenVault.getActiveAccountId()
                     ?: active?.accountId
-                    ?: "local-offline"
+                    ?: "local"
                 if (resolvedAccount != _uiState.value.accountId) {
                     bindForAccount(resolvedAccount)
                 }

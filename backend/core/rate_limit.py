@@ -47,14 +47,17 @@ class SlidingWindowLimiter:
             try:
                 redis_key = f"rl:{key}"
                 cutoff = now - window_seconds
+                member = f"{now}:{time.monotonic_ns()}"
                 pipe = redis_client.pipeline()
                 pipe.zremrangebyscore(redis_key, 0, cutoff)
                 pipe.zcard(redis_key)
-                pipe.zadd(redis_key, {f"{now}:{time.monotonic_ns()}": now})
-                pipe.expire(redis_key, window_seconds + 1)
-                _, current_count, _, _ = await pipe.execute()
+                _, current_count = await pipe.execute()
                 if current_count >= limit:
                     return False, 0, window_seconds
+                add_pipe = redis_client.pipeline()
+                add_pipe.zadd(redis_key, {member: now})
+                add_pipe.expire(redis_key, window_seconds + 1)
+                await add_pipe.execute()
                 return True, max(0, limit - current_count - 1), 0
             except Exception:
                 pass

@@ -140,4 +140,30 @@ class WakeWordCoordinatorTest {
             openMic
         )
     }
+
+    @Test
+    fun expandedPhoneticAndTamilWakeVariantsMatchReliably() {
+        val variants = listOf(
+            "Hi mavee",
+            "Hey marvi",
+            "Hello mabi",
+            "Hi movie",
+            "himavi",
+            "heymavi",
+            "மாவீ",
+            "மேவி",
+            "மாபி"
+        )
+        for (phrase in variants) {
+            WakeWordCoordinator.disarmToWakeWord()
+            val decision = WakeWordCoordinator.evaluateTranscript(phrase, nowMs = 1_000L)
+            assertTrue("Expected WakeOnly for '$phrase' but got $decision", decision is WakeWordDecision.WakeOnly)
+        }
+        // Standalone "movie" without greeting must still be ignored
+        WakeWordCoordinator.disarmToWakeWord()
+        assertEquals(
+            WakeWordDecision.IgnoreAmbient,
+            WakeWordCoordinator.evaluateTranscript("movie", nowMs = 1_000L)
+        )
+    }
 }

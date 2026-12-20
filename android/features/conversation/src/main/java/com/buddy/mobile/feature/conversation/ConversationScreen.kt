@@ -58,6 +58,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -380,6 +381,21 @@ fun ConversationScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                TextButton(
+                                    onClick = { onTogglePreferCloud(!state.preferCloud) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = if (state.preferCloud) "Gemini" else "Local AI",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (state.preferCloud) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                }
                                 TextButton(onClick = onToggleLanguage) {
                                     Text(if (state.language == BuddyLanguage.TAMIL) "தமிழ்" else "English")
                                 }
@@ -433,6 +449,10 @@ fun ConversationScreen(
                                 color = spkColor,
                                 label = "SPK"
                             )
+                            LedStatusDot(
+                                color = if (state.preferCloud) Color(0xFFA78BFA) else Color(0xFF38BDF8),
+                                label = if (state.preferCloud) "GEM" else "LOC"
+                            )
                             Spacer(Modifier.weight(1f))
                             TextButton(
                                 onClick = onToggleLanguage,
@@ -447,7 +467,31 @@ fun ConversationScreen(
                         }
                     }
                     if (robot?.safetyStopActive == true) {
-                        Text("Safety stop active. Once stationary and safe, tap BOOT on the ESP32 once. Wait for ESTOP CLEARED.", color = MaterialTheme.colorScheme.error)
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "Safety stop active. Once stationary and safe, tap BOOT on the ESP32 once. Wait for ESTOP CLEARED.",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    if (state.isRouting) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp),
+                            color = if (state.preferCloud) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
                     }
                         Row(
                             modifier = Modifier.fillMaxWidth(),

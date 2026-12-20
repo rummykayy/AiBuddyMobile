@@ -1,6 +1,6 @@
 # ESP32-S3-N16R8 Car & Audio Companion — Firmware & Wiring Guide
 
-This firmware ([buddy_esp32s3_bridge.ino](./buddy_esp32s3_bridge.ino)) runs the **Buddy Mobile AI** robot car on **ESP32-S3-N16R8 (16 MB Flash + 8 MB Octal PSRAM)** with a dual-core FreeRTOS architecture, dual-slot OTA rollback safety, and 100% protocol compatibility with the Android app (`BuddyBleUuids`, `BuddyProtocolEnvelope` v1, and `BinaryAudioFrame` `0x4244`).
+This firmware ([buddy_esp32s3_bridge.ino](./buddy_esp32s3_bridge.ino)) runs the **MAVI AI** robot car on **ESP32-S3-N16R8 (16 MB Flash + 8 MB Octal PSRAM)** with a dual-core FreeRTOS architecture, dual-slot OTA rollback safety, and 100% protocol compatibility with the Android app (`BuddyBleUuids`, `BuddyProtocolEnvelope` v1, and `BinaryAudioFrame` `0x4244`).
 
 ---
 
@@ -10,7 +10,7 @@ This firmware ([buddy_esp32s3_bridge.ino](./buddy_esp32s3_bridge.ino)) runs the 
 |---|---|---|---|
 | **Audio Task** (`buddyAudioTask`) | **Core 1** | 5 (High) | Full-duplex `I2S_NUM_0` RX (`INMP441`, 16 kHz) & `I2S_NUM_1` TX (`MAX98357A`, 16 kHz) backed by **PSRAM ring/jitter buffers** (`64 KB` TX / `32 KB` RX), local synth chimes, quadratic volume curve `(vol/100)^2`, and smart mic echo gating + 40 ms fade-in |
 | **Motion & Expression Task** (`buddyMotionOledTask`) | **Core 1** | 2 (~55–60 Hz) | Smooth 20 ms PWM motor ramping (stop bypasses ramp), non-blocking `HC-SR04` GPIO edge ISR, optional ADC battery monitor, and **100 kHz Hardware I2C** Cozmo-style vector eye engine with dirty-page diffing & live audio-reactive voice mouth |
-| **Connectivity Task** (`buddyConnectivityTask`) | **Core 0** | 3 | Non-blocking Wi-Fi state machine + async scan, mDNS (`_buddy-robot._tcp`), WebSocket (`ws://` / `wss://` TLS), `DuplicateMessageGuard` (256-entry LRU), `auth_token` validation, NimBLE GATT (`CHAR_SESSION_CONTROL`, `CHAR_EVENT`), BLE advertising pause during active Wi-Fi WS, and OTA confirmation/pull |
+| **Connectivity Task** (`buddyConnectivityTask`) | **Core 0** | 3 | Non-blocking Wi-Fi state machine + async scan, mDNS (`_buddy-robot._tcp`), WebSocket (`ws://` / `wss://` TLS), `DuplicateMessageGuard` (256-entry LRU), `auth_token` validation, BLE GATT (`<BLE.h>`, `CHAR_SESSION_CONTROL`, `CHAR_EVENT`), BLE advertising pause during active Wi-Fi WS, and OTA confirmation/pull |
 | **Arduino `loop()`** | **Core 1** | 1 | USB Serial CLI diagnostics only (`vTaskDelay(50 ms)`) |
 
 ---

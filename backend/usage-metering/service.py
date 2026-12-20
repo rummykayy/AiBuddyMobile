@@ -139,7 +139,7 @@ async def issue_cloud_ai_session_token(
         settings.cloud_ai_session_ttl_seconds,
         remaining_seconds,
     )
-    ttl = max(30, ttl)
+    ttl = max(1, ttl)
     session_id = str(uuid.uuid4())
     token, jti, expires_at = create_cloud_ai_session_jwt(
         account_id=account_id,
