@@ -109,6 +109,13 @@ class BuddyLlamaManager internal constructor(
         llama.getNativeMemoryUsage()
     }
 
+    suspend fun clearKvCache(): Unit = withContext(inferenceDispatcher) {
+        val handle = activeHandle.get()
+        if (handle != 0L) {
+            llama.clearKvCache(handle)
+        }
+    }
+
     suspend fun unloadActiveModel(): Unit = withContext(inferenceDispatcher) {
         val handle = activeHandle.getAndSet(0L)
         if (handle != 0L) {

@@ -108,6 +108,13 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
+    fun sendRobotCommand(robotId: String, commandText: String) {
+        viewModelScope.launch {
+            conversationRouter.route(ConversationInput(robotId = robotId, text = commandText))
+            statusBanner.value = "Car command '$commandText' sent to $robotId"
+        }
+    }
+
     fun triggerEmergencyStop(robotId: String) {
         viewModelScope.launch {
             audioPipeline.bargeIn(robotId, reason = "dashboard_emergency_stop")

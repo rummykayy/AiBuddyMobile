@@ -12,6 +12,7 @@ import com.buddy.mobile.ai.audio.AudioSource
 import com.buddy.mobile.ai.conversation.ConversationInput
 import com.buddy.mobile.ai.conversation.ConversationRouteResult
 import com.buddy.mobile.ai.conversation.ConversationRouter
+import com.buddy.mobile.ai.conversation.ConversationStreamEvent
 import com.buddy.mobile.ai.conversation.ConversationTurn
 import com.buddy.mobile.ai.conversation.RobotConnectionMode
 import com.buddy.mobile.ai.conversation.RobotManager
@@ -29,12 +30,15 @@ import com.buddy.mobile.core.common.BuddyTraceBus
 import com.buddy.mobile.core.common.TraceCategory
 import com.buddy.mobile.core.common.WakeWordCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -44,7 +48,7 @@ data class ConversationUiState(
     val robots: List<RobotSessionState> = emptyList(),
     val activeRobot: RobotSessionState? = null,
     val turns: List<ConversationTurn> = emptyList(),
-    val audioSource: AudioSource = AudioSource.PHONE_MIC,
+    val audioSource: AudioSource = AudioSource.ROBOT_MIC_WIFI,
     val audioSink: AudioSink = AudioSink.PHONE_SPEAKER,
     val audioState: AudioPipelineState = AudioPipelineState.IDLE,
     val preferCloud: Boolean = false,
@@ -57,6 +61,7 @@ data class ConversationUiState(
     val wakeWordEnabled: Boolean = true,
     val isWakeWordConversationActive: Boolean = false,
     val partialTranscript: String? = null,
+    val driveStatus: String? = null,
     val lastEventBanner: String? = null
 )
 
@@ -69,20 +74,22 @@ class ConversationViewModel @Inject constructor(
 ) : ViewModel() {
 
     private data class LocalUiControls(
-        val audioSource: AudioSource = AudioSource.PHONE_MIC,
+        val audioSource: AudioSource = AudioSource.ROBOT_MIC_WIFI,
         val audioSink: AudioSink = AudioSink.PHONE_SPEAKER,
         val preferCloud: Boolean = false,
         val draftMessage: String = "",
         val isRouting: Boolean = false,
         val isMicListening: Boolean = false,
         val partialTranscript: String? = null,
+        val driveStatus: String? = null,
         val lastEventBanner: String? = null
     )
 
     private val controls = MutableStateFlow(LocalUiControls())
 
+
     @Volatile
-    private var activeRobotMicStreamId: String? = null
+    private var activeRouteJob: Job? = null
 
     private val baseFlow = combine(
         robotManager.robots,
@@ -105,6 +112,7 @@ class ConversationViewModel @Inject constructor(
             isMicListening = ctrl.isMicListening,
             isWebSocketConnected = wsState == WebSocketConnectionState.CONNECTED,
             partialTranscript = ctrl.partialTranscript,
+            driveStatus = ctrl.driveStatus,
             lastEventBanner = ctrl.lastEventBanner
         )
     }
@@ -145,14 +153,13 @@ class ConversationViewModel @Inject constructor(
                                 it.copy(
                                     isMicListening = false,
                                     partialTranscript = null,
-                                    lastEventBanner = "Heard via Robot Mic: \"${event.text}\""
+                                    lastEventBanner = null
                                 )
                             }
                         }
                     }
 
                     is AudioPipelineEvent.StreamError -> {
-                        activeRobotMicStreamId = null
                         controls.update {
                             it.copy(
                                 isMicListening = false,
@@ -196,8 +203,11 @@ class ConversationViewModel @Inject constructor(
         // Reset robot-mic listening state cleanly if WebSocket drops while streaming.
         viewModelScope.launch {
             webSocketClient.connectionState.collect { wsState ->
-                if (wsState != WebSocketConnectionState.CONNECTED && activeRobotMicStreamId != null) {
-                    activeRobotMicStreamId = null
+                if (wsState != WebSocketConnectionState.CONNECTED) {
+                    driveJob?.cancel()
+                    controls.update { it.copy(driveStatus = null) }
+                }
+                if (wsState != WebSocketConnectionState.CONNECTED && controls.value.isMicListening) {
                     controls.update {
                         it.copy(
                             isMicListening = false,
@@ -211,6 +221,8 @@ class ConversationViewModel @Inject constructor(
     }
 
     fun selectRobot(robotId: String) {
+        driveJob?.cancel()
+        controls.update { it.copy(driveStatus = null) }
         robotManager.selectActiveRobot(robotId).onSuccess { session ->
             val src = runCatching { AudioSource.valueOf(session.preferredAudioSource) }
                 .getOrDefault(AudioSource.ROBOT_MIC_WIFI)
@@ -254,6 +266,10 @@ class ConversationViewModel @Inject constructor(
         )
     }
 
+    fun setWebEnabled(enabled: Boolean) {
+        BuddyRuntimeConfig.update { it.copy(enableWebSearchGrounding = enabled) }
+    }
+
     fun toggleLanguage() {
         val next = if (BuddyRuntimeConfig.prefs.value.language == BuddyLanguage.ENGLISH) {
             BuddyLanguage.TAMIL
@@ -276,7 +292,7 @@ class ConversationViewModel @Inject constructor(
             controls.update { it.copy(lastEventBanner = "Standing by — say \"Buddy\" to start conversation") }
         } else {
             WakeWordCoordinator.activateConversationWindow()
-            controls.update { it.copy(lastEventBanner = "Conversation active (45s) — speak directly without \"Buddy\"") }
+            controls.update { it.copy(lastEventBanner = null) }
         }
     }
 
@@ -323,73 +339,11 @@ class ConversationViewModel @Inject constructor(
         return localId
     }
 
+    // RobotAudioBridge owns the continuous wake stream. The mic button only changes the window.
     fun toggleRobotMicListening() {
-        val wsConnected = webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED
-        val currentSource = controls.value.audioSource
-        if (currentSource == AudioSource.ROBOT_MIC_WIFI && !wsConnected) {
-            setAudioSource(AudioSource.PHONE_MIC)
-            controls.update {
-                it.copy(
-                    isMicListening = false,
-                    partialTranscript = null,
-                    lastEventBanner = "Robot offline — switched mic to Phone Mic"
-                )
-            }
-            return
-        }
-        if (currentSource != AudioSource.ROBOT_MIC_WIFI) return
-
-        val robotId = uiState.value.activeRobot?.robotId ?: return
-        if (!controls.value.isMicListening) {
-            audioPipeline.bargeIn(robotId, reason = "robot_mic_ptt")
-            if (audioPipeline.activeRouting.value?.robotId != robotId ||
-                audioPipeline.activeRouting.value?.source != AudioSource.ROBOT_MIC_WIFI
-            ) {
-                applyAudioRouting(robotId, AudioSource.ROBOT_MIC_WIFI, controls.value.audioSink)
-            }
-            val streamId = "mic-$robotId-${System.currentTimeMillis()}"
-            activeRobotMicStreamId = streamId
-            val startPayload = ProtocolSerializer.encodePayload(
-                AudioStartPayload(
-                    streamId = streamId,
-                    direction = "robot_to_phone"
-                )
-            )
-            val sent = webSocketClient.sendEnvelope(BuddyMessageTypes.AUDIO_START, startPayload) != null
-            if (sent) {
-                controls.update {
-                    it.copy(
-                        isMicListening = true,
-                        partialTranscript = null,
-                        lastEventBanner = "Robot Mic (Wi-Fi) listening..."
-                    )
-                }
-            } else {
-                activeRobotMicStreamId = null
-                controls.update {
-                    it.copy(
-                        isMicListening = false,
-                        lastEventBanner = "Failed to send audio.start to robot"
-                    )
-                }
-            }
-        } else {
-            val streamId = activeRobotMicStreamId ?: "mic-$robotId"
-            activeRobotMicStreamId = null
-            val endPayload = ProtocolSerializer.encodePayload(
-                AudioEndPayload(
-                    streamId = streamId,
-                    reason = "user_stopped"
-                )
-            )
-            webSocketClient.sendEnvelope(BuddyMessageTypes.AUDIO_END, endPayload)
-            controls.update {
-                it.copy(
-                    isMicListening = false,
-                    partialTranscript = null
-                )
-            }
-        }
+        if (webSocketClient.connectionState.value != WebSocketConnectionState.CONNECTED) return
+        if (controls.value.audioSource != AudioSource.ROBOT_MIC_WIFI) return
+        toggleWakeWordConversationState()
     }
 
     fun onMicListeningChanged(listening: Boolean) {
@@ -397,9 +351,10 @@ class ConversationViewModel @Inject constructor(
             val robotId = ensureActiveOrPhoneSession()
             val wsConnected = webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED
             if (controls.value.audioSource == AudioSource.ROBOT_MIC_WIFI && !wsConnected) {
-                setAudioSource(AudioSource.PHONE_MIC)
+                // The phone recognizer owns this one turn. Preserve the robot's saved input
+                // so the audio bridge can restart its microphone when Wi-Fi returns.
                 controls.update {
-                    it.copy(lastEventBanner = "Robot offline — switched mic to Phone Mic")
+                    it.copy(lastEventBanner = "Robot offline. Using the phone mic for this turn.")
                 }
             }
             audioPipeline.bargeIn(robotId, reason = "phone_mic_ptt")
@@ -432,7 +387,8 @@ class ConversationViewModel @Inject constructor(
         if (text.isEmpty()) return
         WakeWordCoordinator.activateConversationWindow()
         val robotId = ensureActiveOrPhoneSession()
-        viewModelScope.launch {
+        activeRouteJob?.cancel()
+        activeRouteJob = viewModelScope.launch {
             routeMessage(robotId, text, speakOutput = true)
         }
     }
@@ -443,19 +399,47 @@ class ConversationViewModel @Inject constructor(
         if (text.isEmpty()) return
         WakeWordCoordinator.activateConversationWindow()
         controls.update { it.copy(draftMessage = "") }
-        viewModelScope.launch {
+        activeRouteJob?.cancel()
+        activeRouteJob = viewModelScope.launch {
             routeMessage(robotId, text, speakOutput = true)
         }
     }
 
-    fun sendQuickCommand(commandText: String) {
-        val robotId = uiState.value.activeRobot?.robotId ?: return
-        viewModelScope.launch {
-            routeMessage(robotId, commandText, speakOutput = false)
+    private var driveJob: Job? = null
+
+    fun drive(action: String, duration: Int) {
+        val robot = uiState.value.activeRobot ?: return
+        if (driveJob?.isActive == true || !uiState.value.isWebSocketConnected) return
+        val validMove = when (action) {
+            "forward", "backward", "turn_left", "turn_right" -> duration in setOf(250, 500, 800)
+            "shake_head" -> duration == 640
+            else -> false
+        }
+        if (!validMove || robot.motorPwmReady != true || robot.safetyStopActive) return
+        val command = com.buddy.mobile.connectivity.protocol.RobotCommandPayload(
+            action = action, durationMs = duration, speed = 0.65f
+        )
+        driveJob = viewModelScope.launch {
+            controls.update { it.copy(driveStatus = "Sending...") }
+            val result = webSocketClient.sendCommandAndAwaitAck(command, expectedRobotId = robot.robotId)
+            if (robotManager.activeRobotId.value == robot.robotId && kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true) {
+                val message = if (result.isSuccess) {
+                    "${action.replace('_', ' ')} / ${duration} ms accepted"
+                } else when (result.exceptionOrNull()?.message) {
+                    "Motor PWM unavailable" -> "Motor outputs unavailable. Check the driver setup."
+                    "Safety stop active" -> "When stationary and safe, press ESP32 BOOT once."
+                    "Selected robot is not connected" -> "Connect this robot before driving."
+                    else -> "No confirmation. Check the connection and stop switch."
+                }
+                controls.update { it.copy(driveStatus = message) }
+            }
+            kotlinx.coroutines.delay(duration.toLong())
         }
     }
 
     fun triggerEmergencyStop() {
+        driveJob?.cancel()
+        controls.update { it.copy(driveStatus = "Stop requested") }
         val robotId = uiState.value.activeRobot?.robotId ?: return
         audioPipeline.bargeIn(robotId, reason = "emergency_stop_button")
         viewModelScope.launch {
@@ -465,6 +449,8 @@ class ConversationViewModel @Inject constructor(
 
     fun triggerBargeIn() {
         val robotId = uiState.value.activeRobot?.robotId ?: return
+        activeRouteJob?.cancel()
+        activeRouteJob = null
         audioPipeline.bargeIn(robotId, reason = "manual_barge_in")
         conversationRouter.cancelActiveGeneration(robotId)
     }
@@ -477,16 +463,58 @@ class ConversationViewModel @Inject constructor(
 
     private suspend fun routeMessage(robotId: String, text: String, speakOutput: Boolean) {
         controls.update { it.copy(isRouting = true) }
-        val result = conversationRouter.route(
-            ConversationInput(
-                robotId = robotId,
-                text = text,
-                preferCloud = controls.value.preferCloud
-            )
-        )
-        controls.update { it.copy(isRouting = false) }
+        val sentenceChannel = Channel<String>(capacity = 32)
+        var ttsStarted = false
+        var finalResult: ConversationRouteResult? = null
 
-        when (result) {
+        val effectiveSink = if (speakOutput) {
+            val wsConnected = webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED
+            val desiredSink = controls.value.audioSink
+            val resolved = if (desiredSink == AudioSink.ROBOT_SPEAKER_WIFI && !wsConnected) {
+                AudioSink.PHONE_SPEAKER
+            } else {
+                desiredSink
+            }
+            if (audioPipeline.activeRouting.value?.robotId != robotId ||
+                audioPipeline.activeRouting.value?.sink != resolved
+            ) {
+                applyAudioRouting(robotId, controls.value.audioSource, resolved)
+            }
+            resolved
+        } else {
+            null
+        }
+
+        try {
+            conversationRouter.routeStreaming(
+                ConversationInput(
+                    robotId = robotId,
+                    text = text,
+                    preferCloud = controls.value.preferCloud
+                )
+            ).collect { ev ->
+                when (ev) {
+                    is ConversationStreamEvent.SentenceChunk -> {
+                        if (speakOutput && !ttsStarted) {
+                            ttsStarted = true
+                            audioPipeline.speakStreaming(robotId, sentenceChannel.receiveAsFlow())
+                        }
+                        if (speakOutput) {
+                            sentenceChannel.send(ev.sentence)
+                        }
+                    }
+                    is ConversationStreamEvent.Completed -> {
+                        sentenceChannel.close()
+                        finalResult = ev.result
+                    }
+                }
+            }
+        } finally {
+            sentenceChannel.close()
+            controls.update { it.copy(isRouting = false) }
+        }
+
+        when (val result = finalResult ?: return) {
             is ConversationRouteResult.SafetyCommandExecuted -> {
                 controls.update {
                     it.copy(
@@ -507,23 +535,16 @@ class ConversationViewModel @Inject constructor(
                 } else {
                     "Mode: ${result.executionMode.name}"
                 }
-                controls.update { it.copy(lastEventBanner = banner) }
-                if (speakOutput) {
-                    val wsConnected = webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED
-                    val desiredSink = controls.value.audioSink
-                    val effectiveSink = if (desiredSink == AudioSink.ROBOT_SPEAKER_WIFI && !wsConnected) {
-                        controls.update {
-                            it.copy(lastEventBanner = "$banner • Robot offline, speaking via Phone Speaker")
-                        }
-                        AudioSink.PHONE_SPEAKER
-                    } else {
-                        desiredSink
-                    }
-                    if (audioPipeline.activeRouting.value?.robotId != robotId ||
-                        audioPipeline.activeRouting.value?.sink != effectiveSink
-                    ) {
-                        applyAudioRouting(robotId, controls.value.audioSource, effectiveSink)
-                    }
+                val offlineSuffix = if (speakOutput &&
+                    controls.value.audioSink == AudioSink.ROBOT_SPEAKER_WIFI &&
+                    effectiveSink == AudioSink.PHONE_SPEAKER
+                ) {
+                    " • Robot offline, speaking via Phone Speaker"
+                } else {
+                    ""
+                }
+                controls.update { it.copy(lastEventBanner = "$banner$offlineSuffix") }
+                if (speakOutput && !ttsStarted && result.text.isNotBlank()) {
                     audioPipeline.speakResponse(robotId, result.text)
                 }
             }

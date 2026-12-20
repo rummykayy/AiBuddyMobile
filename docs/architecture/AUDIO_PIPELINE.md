@@ -13,6 +13,7 @@ Because `llama.cpp` + Qwen GGUF models are text-in / text-out, offline voice int
 2. **On-Device STT:** Local speech-to-text (e.g., `whisper.cpp` / Sherpa-ONNX / Moonshine) converting PCM speech utterances into text prompts for Qwen.
 3. **On-Device TTS:** Local speech synthesis (Android `TextToSpeech` synthesized to PCM buffer or local Piper/Sherpa-ONNX) producing PCM audio chunks streamed back to the ESP32-S3 speaker or played locally.
 
-## Audio Format Contract (Pending ESP32-S3 Mini Hardware Verification)
-- Initial reference format: 16 kHz, 16-bit signed PCM mono (20 ms frames = 640 bytes/frame), subject to verification against the target ESP32-S3 Mini I2S mic/amp driver.
-- Optional Opus framing may be negotiated via `audio.start` once ESP32-S3 CPU budget is benchmarked.
+## Audio Format Contract (`ESP32-S3-N16R8`)
+- Primary wire format: 16 kHz, 16-bit signed PCM mono (20 ms frames = 640 bytes/frame over `BinaryAudioFrame` magic `0x4244`), matching the ESP32-S3-N16R8 full-duplex `I2S_NUM_0` (`INMP441`) and `I2S_NUM_1` (`MAX98357A`) drivers.
+- Optional Opus framing (`BinaryAudioFrame` flag `0x02`) is negotiated via `robot.status` (`supported_audio_codecs`) / `audio.start` with `AndroidMediaCodecOpusCodec` (API 29+) and automatic raw `pcm_s16le` fallback.
+- Phone output (`AudioSink.PHONE_SPEAKER`) automatically routes TTS audio to connected wired or Bluetooth A2DP/HFP headphones via Android's audio stack.

@@ -142,6 +142,30 @@ data class MemoryChangesResponseDto(
 )
 
 // ============================================================================
+// Device & Robot Registry DTOs (/api/v1/devices/*)
+// ============================================================================
+
+@Serializable
+data class PairRobotRequestDto(
+    @SerialName("robot_uid") val robotUid: String,
+    val name: String,
+    @SerialName("firmware_version") val firmwareVersion: String = "1.0.0",
+    @SerialName("pairing_proof") val pairingProof: String
+)
+
+@Serializable
+data class RobotOutDto(
+    @SerialName("robot_id") val robotId: String,
+    @SerialName("account_id") val accountId: String,
+    @SerialName("robot_uid") val robotUid: String,
+    val name: String,
+    @SerialName("firmware_version") val firmwareVersion: String = "1.0.0",
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("paired_at") val pairedAt: String = "",
+    @SerialName("last_seen_at") val lastSeenAt: String = ""
+)
+
+// ============================================================================
 // Models Catalogue DTOs (/api/v1/models/catalogue, /api/v1/models/{id}/download-url)
 // ============================================================================
 
@@ -156,29 +180,36 @@ data class ModelCatalogueEntryDto(
     @SerialName("max_context_tokens") val maxContextTokens: Int,
     @SerialName("size_bytes") val sizeBytes: Long,
     val sha256: String,
-    @SerialName("object_key") val objectKey: String = "",
     @SerialName("signature_alg") val signatureAlg: String = "Ed25519",
     @SerialName("signature_b64") val signatureB64: String,
     @SerialName("public_key_id") val publicKeyId: String = "",
+    @SerialName("public_key_b64") val publicKeyB64: String? = null,
+    @SerialName("canonical_manifest") val canonicalManifest: String = "",
     @SerialName("license_name") val licenseName: String = "",
-    @SerialName("is_active") val isActive: Boolean = true
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("download_endpoint") val downloadEndpoint: String = ""
 )
 
 @Serializable
 data class ModelCatalogueResponseDto(
     val models: List<ModelCatalogueEntryDto> = emptyList(),
-    @SerialName("catalogue_version") val catalogueVersion: String = "1"
+    @SerialName("public_key_id") val publicKeyId: String = "",
+    @SerialName("public_key_b64") val publicKeyB64: String = ""
 )
 
 @Serializable
 data class ModelDownloadUrlResponseDto(
     @SerialName("model_id") val modelId: String,
+    val version: String = "",
     @SerialName("download_url") val downloadUrl: String,
     @SerialName("expires_at") val expiresAt: String = "",
     val sha256: String,
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
     @SerialName("signature_alg") val signatureAlg: String = "Ed25519",
     @SerialName("signature_b64") val signatureB64: String,
-    @SerialName("public_key_id") val publicKeyId: String = ""
+    @SerialName("public_key_id") val publicKeyId: String = "",
+    @SerialName("public_key_b64") val publicKeyB64: String = "",
+    @SerialName("canonical_manifest") val canonicalManifest: String = ""
 )
 
 // ============================================================================
@@ -186,30 +217,63 @@ data class ModelDownloadUrlResponseDto(
 // ============================================================================
 
 @Serializable
+data class RobotUsageBreakdownDto(
+    @SerialName("robot_id") val robotId: String,
+    @SerialName("duration_seconds") val durationSeconds: Int = 0,
+    @SerialName("request_count") val requestCount: Int = 0,
+    @SerialName("audio_input_bytes") val audioInputBytes: Long = 0L,
+    @SerialName("audio_output_bytes") val audioOutputBytes: Long = 0L
+)
+
+@Serializable
 data class UsageSummaryDto(
     @SerialName("account_id") val accountId: String,
     val tier: String = "local_free",
     @SerialName("period_start") val periodStart: String = "",
     @SerialName("period_end") val periodEnd: String = "",
-    @SerialName("gemini_seconds_used") val geminiSecondsUsed: Int = 0,
-    @SerialName("gemini_seconds_limit") val geminiSecondsLimit: Int = 0,
-    @SerialName("gemini_requests_used") val geminiRequestsUsed: Int = 0,
-    @SerialName("gemini_requests_limit") val geminiRequestsLimit: Int = 0,
-    @SerialName("audio_input_bytes") val audioInputBytes: Long = 0L,
-    @SerialName("audio_output_bytes") val audioOutputBytes: Long = 0L,
-    @SerialName("quota_exceeded") val quotaExceeded: Boolean = false
-)
+    @SerialName("total_duration_seconds") val totalDurationSeconds: Int = 0,
+    @SerialName("total_requests") val totalRequests: Int = 0,
+    @SerialName("total_audio_input_bytes") val totalAudioInputBytes: Long = 0L,
+    @SerialName("total_audio_output_bytes") val totalAudioOutputBytes: Long = 0L,
+    @SerialName("quota_limit_seconds") val quotaLimitSeconds: Int = 0,
+    @SerialName("quota_limit_requests") val quotaLimitRequests: Int = 0,
+    @SerialName("remaining_seconds") val remainingSeconds: Int = 0,
+    @SerialName("remaining_requests") val remainingRequests: Int = 0,
+    @SerialName("by_robot") val byRobot: List<RobotUsageBreakdownDto> = emptyList()
+) {
+    val hasRemainingCloudQuota: Boolean
+        get() = remainingSeconds > 0 && remainingRequests > 0
+
+    val quotaExceeded: Boolean
+        get() = (quotaLimitSeconds > 0 && remainingSeconds <= 0) ||
+            (quotaLimitRequests > 0 && remainingRequests <= 0)
+}
 
 @Serializable
 data class UsageEventRequestDto(
     @SerialName("robot_id") val robotId: String,
-    val provider: String = "gemini_live",
     @SerialName("session_id") val sessionId: String,
     @SerialName("duration_seconds") val durationSeconds: Int,
     @SerialName("request_count") val requestCount: Int = 1,
     @SerialName("audio_input_bytes") val audioInputBytes: Long = 0L,
     @SerialName("audio_output_bytes") val audioOutputBytes: Long = 0L,
     @SerialName("idempotency_key") val idempotencyKey: String
+)
+
+@Serializable
+data class UsageEventOutDto(
+    @SerialName("event_id") val eventId: String,
+    @SerialName("account_id") val accountId: String,
+    @SerialName("robot_id") val robotId: String,
+    val provider: String = "gemini_live",
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("duration_seconds") val durationSeconds: Int,
+    @SerialName("request_count") val requestCount: Int,
+    @SerialName("audio_input_bytes") val audioInputBytes: Long = 0L,
+    @SerialName("audio_output_bytes") val audioOutputBytes: Long = 0L,
+    @SerialName("idempotency_key") val idempotencyKey: String,
+    @SerialName("recorded_at") val recordedAt: String = "",
+    @SerialName("idempotent_replay") val idempotentReplay: Boolean = false
 )
 
 @Serializable
@@ -231,13 +295,19 @@ data class UpdateSubscriptionPlanRequestDto(
 @Serializable
 data class CloudAiSessionTokenRequestDto(
     @SerialName("robot_id") val robotId: String,
-    val purpose: String = "gemini_live"
+    @SerialName("consent_confirmed") val consentConfirmed: Boolean = false,
+    @SerialName("requested_ttl_seconds") val requestedTtlSeconds: Int? = null
 )
 
 @Serializable
 data class CloudAiSessionTokenResponseDto(
+    @SerialName("session_id") val sessionId: String = "",
     @SerialName("session_token") val sessionToken: String,
     @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("ttl_seconds") val ttlSeconds: Int = 300,
     val provider: String = "gemini_live",
-    @SerialName("remaining_requests") val remainingRequests: Int = 0
+    @SerialName("relay_url") val relayUrl: String = "",
+    @SerialName("gemini_configured") val geminiConfigured: Boolean = false,
+    @SerialName("quota_remaining_seconds") val quotaRemainingSeconds: Int = 0,
+    @SerialName("quota_remaining_requests") val quotaRemainingRequests: Int = 0
 )

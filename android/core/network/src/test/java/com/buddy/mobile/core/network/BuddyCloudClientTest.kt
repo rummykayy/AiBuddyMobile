@@ -86,13 +86,15 @@ class BuddyCloudClientTest {
                   "tier": "cloud_pro",
                   "period_start": "2026-12-01T00:00:00Z",
                   "period_end": "2027-01-01T00:00:00Z",
-                  "gemini_seconds_used": 120,
-                  "gemini_seconds_limit": 3600,
-                  "gemini_requests_used": 10,
-                  "gemini_requests_limit": 500,
-                  "audio_input_bytes": 1024,
-                  "audio_output_bytes": 2048,
-                  "quota_exceeded": false
+                  "total_duration_seconds": 120,
+                  "total_requests": 10,
+                  "total_audio_input_bytes": 1024,
+                  "total_audio_output_bytes": 2048,
+                  "quota_limit_seconds": 7200,
+                  "quota_limit_requests": 2000,
+                  "remaining_seconds": 7080,
+                  "remaining_requests": 1990,
+                  "by_robot": []
                 }
                 """.trimIndent()
             )
@@ -100,7 +102,9 @@ class BuddyCloudClientTest {
 
         val summary = client.getUsageSummary().getOrThrow()
         assertEquals("cloud_pro", summary.tier)
-        assertEquals(120, summary.geminiSecondsUsed)
+        assertEquals(120, summary.totalDurationSeconds)
+        assertEquals(1990, summary.remainingRequests)
+        assertTrue(summary.hasRemainingCloudQuota)
         assertEquals("fresh-access", tokenVault.getAccessToken())
         assertEquals("refresh-2", tokenVault.getRefreshToken())
 
@@ -228,7 +232,7 @@ class BuddyCloudClientTest {
     }
 
     @Test
-    fun modelCatalogueDownloadAndUsage_deserializeCorrectly() = runTest {
+    fun modelCatalogueDownloadPairAndUsage_deserializeCorrectly() = runTest {
         tokenVault.saveAuthTokens(
             AuthTokens("acct-1", "tok", "ref", System.currentTimeMillis() + 60_000L)
         )
@@ -251,11 +255,15 @@ class BuddyCloudClientTest {
                       "signature_alg": "Ed25519",
                       "signature_b64": "c2ln",
                       "public_key_id": "buddy-key-1",
+                      "public_key_b64": "cHVia2V5",
+                      "canonical_manifest": "{\"model_id\":\"qwen2.5-1.5b-q4_k_m\"}",
                       "license_name": "Apache-2.0",
-                      "is_active": true
+                      "is_active": true,
+                      "download_endpoint": "/api/v1/models/qwen2.5-1.5b-q4_k_m/download-url"
                     }
                   ],
-                  "catalogue_version": "2026-12"
+                  "public_key_id": "buddy-key-1",
+                  "public_key_b64": "cHVia2V5"
                 }
                 """.trimIndent()
             )
@@ -265,12 +273,32 @@ class BuddyCloudClientTest {
                 """
                 {
                   "model_id": "qwen2.5-1.5b-q4_k_m",
+                  "version": "1.0.0",
                   "download_url": "https://cdn.buddyrobot.ai/models/qwen.gguf?sig=1",
                   "expires_at": "2026-12-12T11:00:00Z",
                   "sha256": "${"a".repeat(64)}",
+                  "size_bytes": 1073741824,
                   "signature_alg": "Ed25519",
                   "signature_b64": "c2ln",
-                  "public_key_id": "buddy-key-1"
+                  "public_key_id": "buddy-key-1",
+                  "public_key_b64": "cHVia2V5",
+                  "canonical_manifest": "{\"model_id\":\"qwen2.5-1.5b-q4_k_m\"}"
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(201).setBody(
+                """
+                {
+                  "robot_id": "550e8400-e29b-41d4-a716-446655440000",
+                  "account_id": "acct-1",
+                  "robot_uid": "buddy-esp32s3-01",
+                  "name": "Buddy Mini 1",
+                  "firmware_version": "1.0.0",
+                  "is_active": true,
+                  "paired_at": "2026-12-12T10:00:00Z",
+                  "last_seen_at": "2026-12-12T10:00:00Z"
                 }
                 """.trimIndent()
             )
@@ -279,10 +307,35 @@ class BuddyCloudClientTest {
             MockResponse().setResponseCode(200).setBody(
                 """
                 {
+                  "session_id": "sess-cloud-1",
                   "session_token": "cloud-sess-tok",
                   "expires_at": "2026-12-12T10:15:00Z",
+                  "ttl_seconds": 300,
                   "provider": "gemini_live",
-                  "remaining_requests": 499
+                  "relay_url": "wss://generativelanguage.googleapis.com/ws/mock",
+                  "gemini_configured": true,
+                  "quota_remaining_seconds": 7200,
+                  "quota_remaining_requests": 1999
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(201).setBody(
+                """
+                {
+                  "event_id": "evt-1",
+                  "account_id": "acct-1",
+                  "robot_id": "550e8400-e29b-41d4-a716-446655440000",
+                  "provider": "gemini_live",
+                  "session_id": "sess-cloud-1",
+                  "duration_seconds": 12,
+                  "request_count": 1,
+                  "audio_input_bytes": 3200,
+                  "audio_output_bytes": 6400,
+                  "idempotency_key": "idem-1",
+                  "recorded_at": "2026-12-12T10:16:00Z",
+                  "idempotent_replay": false
                 }
                 """.trimIndent()
             )
@@ -291,14 +344,39 @@ class BuddyCloudClientTest {
         val catalogue = client.getModelCatalogue().getOrThrow()
         assertEquals(1, catalogue.models.size)
         assertEquals(2048, catalogue.models.single().maxContextTokens)
+        assertEquals("/api/v1/models/qwen2.5-1.5b-q4_k_m/download-url", catalogue.models.single().downloadEndpoint)
 
         val dl = client.getModelDownloadUrl("qwen2.5-1.5b-q4_k_m").getOrThrow()
         assertEquals("https://cdn.buddyrobot.ai/models/qwen.gguf?sig=1", dl.downloadUrl)
 
+        val paired = client.pairRobot(
+            PairRobotRequestDto(
+                robotUid = "buddy-esp32s3-01",
+                name = "Buddy Mini 1",
+                firmwareVersion = "1.0.0",
+                pairingProof = "deadbeefcafe1234"
+            )
+        ).getOrThrow()
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", paired.robotId)
+
         val sessionTok = client.issueCloudAiSessionToken(
-            CloudAiSessionTokenRequestDto(robotId = "robot-1")
+            CloudAiSessionTokenRequestDto(robotId = paired.robotId, consentConfirmed = true)
         ).getOrThrow()
         assertEquals("cloud-sess-tok", sessionTok.sessionToken)
-        assertEquals(499, sessionTok.remainingRequests)
+        assertEquals(1999, sessionTok.quotaRemainingRequests)
+        assertTrue(sessionTok.geminiConfigured)
+
+        val usageOut = client.recordUsageEvent(
+            UsageEventRequestDto(
+                robotId = paired.robotId,
+                sessionId = sessionTok.sessionId,
+                durationSeconds = 12,
+                requestCount = 1,
+                audioInputBytes = 3200,
+                audioOutputBytes = 6400,
+                idempotencyKey = "idem-1"
+            )
+        ).getOrThrow()
+        assertEquals("evt-1", usageOut.eventId)
     }
 }

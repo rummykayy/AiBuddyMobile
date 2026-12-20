@@ -24,6 +24,7 @@ interface LlamaNativeClient {
         callback: TokenStreamCallback
     ): Int
     fun stopGeneration(handle: Long)
+    fun clearKvCache(handle: Long) {}
     fun unloadModel(handle: Long)
     fun getModelInformation(handle: Long): String
     fun getNativeMemoryUsage(): Long
@@ -79,6 +80,12 @@ class BuddyLlama : LlamaNativeClient {
         }
     }
 
+    override fun clearKvCache(handle: Long) {
+        if (handle != 0L) {
+            nativeClearKvCache(handle)
+        }
+    }
+
     override fun unloadModel(handle: Long) {
         if (handle != 0L) {
             nativeUnloadModel(handle)
@@ -114,6 +121,8 @@ class BuddyLlama : LlamaNativeClient {
     ): Int
 
     private external fun nativeStopGeneration(handle: Long)
+
+    private external fun nativeClearKvCache(handle: Long)
 
     private external fun nativeUnloadModel(handle: Long)
 

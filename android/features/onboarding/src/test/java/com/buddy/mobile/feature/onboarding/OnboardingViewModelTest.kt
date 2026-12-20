@@ -17,6 +17,7 @@ import com.buddy.mobile.core.network.ModelDownloadUrlResponseDto
 import com.buddy.mobile.core.network.RegisterRequestDto
 import com.buddy.mobile.core.network.SubscriptionDto
 import com.buddy.mobile.core.network.TokenPairResponseDto
+import com.buddy.mobile.core.network.UsageEventOutDto
 import com.buddy.mobile.core.network.UsageEventRequestDto
 import com.buddy.mobile.core.network.UsageSummaryDto
 import com.buddy.mobile.core.security.AuthTokens
@@ -188,7 +189,7 @@ private class FakeOnboardingCloudApi(
     override suspend fun getUsageSummary(): Result<UsageSummaryDto> =
         Result.failure(UnsupportedOperationException())
 
-    override suspend fun recordUsageEvent(request: UsageEventRequestDto): Result<UsageSummaryDto> =
+    override suspend fun recordUsageEvent(request: UsageEventRequestDto): Result<UsageEventOutDto> =
         Result.failure(UnsupportedOperationException())
 
     override suspend fun getCurrentSubscription(): Result<SubscriptionDto> =

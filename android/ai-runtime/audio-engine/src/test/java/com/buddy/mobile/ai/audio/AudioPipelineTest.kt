@@ -477,4 +477,81 @@ class AudioPipelineTest {
             assertEquals(3000.toShort(), outBuf22k.short)
         }
     }
+
+    @Test
+    fun speakStreaming_synthesizesSentencesIncrementallyAndMarksLastFrame() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector()
+        val stt = FakeSttEngine()
+        val tts = FakeTtsEngine().apply { pcmToReturn = ByteArray(640) { 0x1A } }
+        val pipeline = AudioPipeline(vad, stt, tts, BoundedAudioJitterBuffer(), dispatcher)
+
+        val events = mutableListOf<AudioPipelineEvent>()
+        val collectJob = launch { pipeline.events.collect { events.add(it) } }
+        advanceUntilIdle()
+
+        pipeline.configureRouting(
+            AudioRoutingConfig("robot-1", AudioSource.ROBOT_MIC_WIFI, AudioSink.ROBOT_SPEAKER_WIFI)
+        )
+        pipeline.speakStreaming(
+            "robot-1",
+            kotlinx.coroutines.flow.flowOf("First sentence.", "Second sentence!")
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, tts.synthesizeCount)
+        val outbound = events.filterIsInstance<AudioPipelineEvent.OutboundRobotAudioFrame>()
+        assertTrue("Expected at least 2 audio frames", outbound.size >= 2)
+        assertTrue("Final emitted frame must carry FLAG_LAST_FRAME", outbound.last().frame.isLastFrame)
+        assertFalse("Earlier frames must not carry FLAG_LAST_FRAME", outbound.first().frame.isLastFrame)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun opusCodecFrame_decodesAndEncodesWhenCodecAvailable() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val vad = EnergyFrameVadDetector(speechRmsThreshold = 400.0, startTriggerFrames = 1, hangoverSilenceFrames = 1)
+        val stt = FakeSttEngine("opus transcript")
+        val tts = FakeTtsEngine().apply { pcmToReturn = ByteArray(640) { 0x2A } }
+        val fakeOpusCodec = object : BuddyAudioCodec {
+            override val codecName: String = "opus"
+            override val frameFlag: Int = BinaryAudioFrame.FLAG_OPUS
+            override val isAvailable: Boolean = true
+            override fun encodeFrame(pcm16Bytes: ByteArray, sampleRateHz: Int, channels: Int): ByteArray =
+                byteArrayOf(0x7F, 0x01) + pcm16Bytes.take(16).toByteArray()
+            override fun decodeFrame(encodedBytes: ByteArray, sampleRateHz: Int, channels: Int): ByteArray =
+                pcmFrameWithAmplitude(3200)
+        }
+        val pipeline = AudioPipeline(vad, stt, tts, BoundedAudioJitterBuffer(), dispatcher, fakeOpusCodec)
+        val events = mutableListOf<AudioPipelineEvent>()
+        val collectJob = launch { pipeline.events.collect { events.add(it) } }
+        advanceUntilIdle()
+
+        pipeline.configureRouting(
+            AudioRoutingConfig(
+                robotId = "robot-1",
+                source = AudioSource.ROBOT_MIC_WIFI,
+                sink = AudioSink.ROBOT_SPEAKER_WIFI,
+                format = AudioFormatConfig(codec = "opus")
+            )
+        )
+
+        val opusInbound = BinaryAudioFrame(
+            flags = BinaryAudioFrame.FLAG_LAST_FRAME or BinaryAudioFrame.FLAG_OPUS,
+            streamIdHash = "robot-1".hashCode(),
+            sequence = 1L,
+            timestampMs = 20L,
+            audioBytes = byteArrayOf(0x01, 0x02, 0x03)
+        )
+        pipeline.ingestRobotAudioFrame("robot-1", opusInbound)
+        advanceUntilIdle()
+        assertEquals(1, stt.transcribedChunks.size)
+
+        pipeline.speakResponse("robot-1", "Opus reply.")
+        advanceUntilIdle()
+        val outbound = events.filterIsInstance<AudioPipelineEvent.OutboundRobotAudioFrame>()
+        assertTrue(outbound.isNotEmpty())
+        assertTrue(outbound.first().frame.isOpus)
+        collectJob.cancel()
+    }
 }

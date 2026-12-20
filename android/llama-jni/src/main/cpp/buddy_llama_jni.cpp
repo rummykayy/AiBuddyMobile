@@ -106,6 +106,7 @@ struct BuddyLlamaSession {
     llama_batch batch{};
     common_sampler *sampler = nullptr;
     int32_t n_ctx = 0;
+    std::vector<llama_token> cached_tokens;
     std::atomic<bool> stop_requested{false};
     std::mutex generation_mutex;
 
@@ -189,7 +190,7 @@ bool runGeneration(
     std::lock_guard<std::mutex> genLock(session->generation_mutex);
     session->stop_requested.store(false);
 
-    llama_memory_clear(llama_get_memory(session->ctx), false);
+    llama_memory_t mem = llama_get_memory(session->ctx);
     common_sampler_reset(session->sampler);
 
     auto promptTokens = common_tokenize(session->ctx, prompt, true, true);
@@ -205,9 +206,45 @@ bool runGeneration(
         LOGW("Prompt truncated by %d tokens to fit context %d", drop, session->n_ctx);
     }
 
-    // Decode prompt in batches
+    // Reuse KV cache for the longest matching token prefix (system prompt + surviving conversation turns)
+    size_t commonPrefix = 0;
+    const size_t minLen = std::min(session->cached_tokens.size(), promptTokens.size());
+    while (commonPrefix < minLen && session->cached_tokens[commonPrefix] == promptTokens[commonPrefix]) {
+        ++commonPrefix;
+    }
+    // Always leave at least 1 token to decode so logits are freshly computed at the final prompt position
+    if (commonPrefix >= promptTokens.size() && commonPrefix > 0) {
+        commonPrefix = promptTokens.size() - 1;
+    }
+
+    if (commonPrefix == 0) {
+        llama_memory_clear(mem, false);
+        session->cached_tokens.clear();
+    } else {
+        const llama_pos maxPos = llama_memory_seq_pos_max(mem, 0);
+        if (maxPos < 0 || (static_cast<size_t>(maxPos) + 1) < commonPrefix) {
+            llama_memory_clear(mem, false);
+            session->cached_tokens.clear();
+            commonPrefix = 0;
+        } else if ((static_cast<size_t>(maxPos) + 1) > commonPrefix ||
+                   session->cached_tokens.size() > commonPrefix) {
+            if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(commonPrefix), -1)) {
+                LOGW("llama_memory_seq_rm failed at pos %zu; clearing KV cache", commonPrefix);
+                llama_memory_clear(mem, false);
+                session->cached_tokens.clear();
+                commonPrefix = 0;
+            } else {
+                session->cached_tokens.resize(commonPrefix);
+            }
+        }
+    }
+
     const int nPrompt = static_cast<int>(promptTokens.size());
-    for (int i = 0; i < nPrompt; i += kBatchSize) {
+    const int nToEval = nPrompt - static_cast<int>(commonPrefix);
+    LOGI("KV cache reuse: hit=%zu/%d tokens (eval=%d)", commonPrefix, nPrompt, nToEval);
+
+    // Decode only the uncached prompt suffix in batches
+    for (int i = static_cast<int>(commonPrefix); i < nPrompt; i += kBatchSize) {
         if (session->stop_requested.load()) {
             return true;
         }
@@ -218,9 +255,17 @@ bool runGeneration(
             common_batch_add(session->batch, promptTokens[i + j], i + j, {0}, wantLogit);
         }
         if (llama_decode(session->ctx, session->batch) != 0) {
+            // Reset KV cache cleanly if decode fails mid-suffix so subsequent turns stay consistent
+            llama_memory_clear(mem, false);
+            session->cached_tokens.clear();
             errorOut = "llama_decode failed during prompt evaluation";
             return false;
         }
+        session->cached_tokens.insert(
+            session->cached_tokens.end(),
+            promptTokens.begin() + i,
+            promptTokens.begin() + i + cur
+        );
     }
 
     const llama_vocab *vocab = llama_model_get_vocab(session->model);
@@ -256,6 +301,7 @@ bool runGeneration(
             errorOut = "llama_decode failed during token generation";
             return false;
         }
+        session->cached_tokens.push_back(tok);
         ++curPos;
     }
 
@@ -460,6 +506,21 @@ Java_com_buddy_mobile_llama_BuddyLlama_nativeStopGeneration(
     auto session = getSession(handle);
     if (session) {
         session->stop_requested.store(true);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_buddy_mobile_llama_BuddyLlama_nativeClearKvCache(
+    JNIEnv * /* env */,
+    jobject /* thiz */,
+    jlong handle
+) {
+    auto session = getSession(handle);
+    if (session) {
+        std::lock_guard<std::mutex> genLock(session->generation_mutex);
+        llama_memory_clear(llama_get_memory(session->ctx), false);
+        session->cached_tokens.clear();
+        LOGI("Cleared KV cache for handle=%lld", static_cast<long long>(handle));
     }
 }
 

@@ -7,10 +7,10 @@
 - **Target Audience:** Ages 13+ (Hardware Companion / Robotics Enthusiasts & Consumers)
 
 ## Short Description (<= 80 chars)
-On-device AI brain and multi-robot controller for Buddy ESP32-S3 Mini robots.
+On-device AI brain and multi-robot controller for Buddy ESP32-S3-N16R8 robots.
 
 ## Full Description
-**Buddy Mobile AI** turns your Android smartphone into a private, high-capacity local AI host for up to 5 paired Buddy ESP32-S3 Mini physical robots.
+**Buddy Mobile AI** turns your Android smartphone into a private, high-capacity local AI host for up to 5 paired Buddy ESP32-S3-N16R8 physical robots.
 
 ### Key Capabilities
 - **Local-First On-Device AI (Qwen GGUF):** Run quantized Qwen models directly on your `arm64-v8a` Android device via `llama.cpp` — works without internet and never bundles large weights in the APK.

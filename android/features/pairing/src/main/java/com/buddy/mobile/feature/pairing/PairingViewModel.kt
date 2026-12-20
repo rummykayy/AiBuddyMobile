@@ -15,6 +15,10 @@ import com.buddy.mobile.connectivity.wifi.WifiDiscoveryManager
 import com.buddy.mobile.connectivity.wifi.WifiProvisionConfig
 import com.buddy.mobile.connectivity.wifi.WifiProvisioningCoordinator
 import com.buddy.mobile.core.common.BuddyLimits
+import com.buddy.mobile.core.network.BuddyCloudApi
+import com.buddy.mobile.core.network.PairRobotRequestDto
+import com.buddy.mobile.core.security.Sha256Digest
+import com.buddy.mobile.core.security.TokenVault
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,9 +43,14 @@ data class PairingUiState(
     val displayName: String = "Buddy Mini 1",
     val wifiSsid: String = "",
     val wifiPsk: String = "",
-    val wsHost: String = "192.168.1.50",
+    val wsHost: String = "",
     val wsPort: String = "8765",
     val useTls: Boolean = false,
+    val wifiProvisioned: Boolean = false,
+    val pendingPairDevice: DiscoveredRobot? = null,
+    val pairingSecretInput: String = "",
+    val physicalConfirmationChecked: Boolean = false,
+    val hasSavedRobotSecret: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -52,7 +61,9 @@ class PairingViewModel @Inject constructor(
     private val wifiDiscoveryManager: WifiDiscoveryManager,
     private val wifiProvisioningCoordinator: WifiProvisioningCoordinator,
     private val webSocketClient: BuddyWebSocketClient,
-    private val robotManager: RobotManager
+    private val robotManager: RobotManager,
+    private val tokenVault: TokenVault,
+    private val cloudApi: BuddyCloudApi
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PairingUiState())
@@ -87,7 +98,10 @@ class PairingViewModel @Inject constructor(
         }
         viewModelScope.launch {
             robotManager.robots.collect { map ->
-                _uiState.update { it.copy(pairedCount = map.size) }
+                val selectedId = _uiState.value.selectedRobotId
+                val acct = tokenVault.getActiveAccountId() ?: "local"
+                val hasSecret = !tokenVault.getRobotSecret(acct, selectedId).isNullOrBlank()
+                _uiState.update { it.copy(pairedCount = map.size, hasSavedRobotSecret = hasSecret) }
             }
         }
     }
@@ -102,15 +116,85 @@ class PairingViewModel @Inject constructor(
         useTls: Boolean? = null
     ) {
         _uiState.update { cur ->
+            val nextRobotId = robotId ?: cur.selectedRobotId
+            val acct = tokenVault.getActiveAccountId() ?: "local"
+            val hasSecret = !tokenVault.getRobotSecret(acct, nextRobotId).isNullOrBlank()
             cur.copy(
-                selectedRobotId = robotId ?: cur.selectedRobotId,
+                selectedRobotId = nextRobotId,
                 displayName = displayName ?: cur.displayName,
                 wifiSsid = wifiSsid ?: cur.wifiSsid,
                 wifiPsk = wifiPsk ?: cur.wifiPsk,
                 wsHost = wsHost ?: cur.wsHost,
                 wsPort = wsPort ?: cur.wsPort,
                 useTls = useTls ?: cur.useTls,
+                hasSavedRobotSecret = hasSecret,
                 errorMessage = null
+            )
+        }
+    }
+
+    fun openBlePairingConfirmation(device: DiscoveredRobot) {
+        val acct = tokenVault.getActiveAccountId() ?: "local"
+        val candidateRobotId = device.robotIdHint ?: device.name ?: _uiState.value.selectedRobotId
+        val savedSecret = tokenVault.getRobotSecret(acct, candidateRobotId)
+            ?: tokenVault.getRobotSecret(acct, _uiState.value.selectedRobotId)
+        _uiState.update {
+            it.copy(
+                pendingPairDevice = device,
+                pairingSecretInput = savedSecret.orEmpty(),
+                physicalConfirmationChecked = false,
+                hasSavedRobotSecret = !savedSecret.isNullOrBlank(),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun dismissBlePairingConfirmation() {
+        _uiState.update {
+            it.copy(
+                pendingPairDevice = null,
+                pairingSecretInput = "",
+                physicalConfirmationChecked = false
+            )
+        }
+    }
+
+    fun updatePairingConfirmationFields(
+        secretInput: String? = null,
+        physicalConfirmed: Boolean? = null
+    ) {
+        _uiState.update { cur ->
+            cur.copy(
+                pairingSecretInput = secretInput ?: cur.pairingSecretInput,
+                physicalConfirmationChecked = physicalConfirmed ?: cur.physicalConfirmationChecked,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun confirmAndPairPendingBle() {
+        val state = _uiState.value
+        val device = state.pendingPairDevice ?: return
+        if (!state.physicalConfirmationChecked) {
+            _uiState.update { it.copy(errorMessage = "Confirm the physical robot is ready before BLE pairing") }
+            return
+        }
+        val secret = state.pairingSecretInput.trim()
+        if (secret.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Enter the robot's pairing secret") }
+            return
+        }
+        _uiState.update { it.copy(pendingPairDevice = null) }
+        connectAndPairBle(device = device, sharedSecretInput = secret, physicalConfirmed = true)
+    }
+
+    fun clearSavedRobotSecret(robotId: String = _uiState.value.selectedRobotId) {
+        val acct = tokenVault.getActiveAccountId() ?: "local"
+        tokenVault.removeRobotSecret(acct, robotId)
+        _uiState.update {
+            it.copy(
+                hasSavedRobotSecret = false,
+                statusMessage = "Removed saved pairing secret for $robotId from SecureTokenVault"
             )
         }
     }
@@ -140,8 +224,16 @@ class PairingViewModel @Inject constructor(
         _uiState.update { it.copy(isScanningBle = false) }
     }
 
-    fun connectAndPairBle(device: DiscoveredRobot, sharedSecretInput: String = "buddy-dev-secret") {
+    fun connectAndPairBle(
+        device: DiscoveredRobot,
+        sharedSecretInput: String? = null,
+        physicalConfirmed: Boolean = true
+    ) {
         stopBleScan()
+        if (!physicalConfirmed) {
+            openBlePairingConfirmation(device)
+            return
+        }
         viewModelScope.launch {
             val connectResult = bleClient.connect(device.address)
             if (connectResult.isFailure) {
@@ -154,7 +246,20 @@ class PairingViewModel @Inject constructor(
                 _uiState.update { it.copy(errorMessage = "Read device info failed: ${err.message}") }
                 return@launch
             }
-            val secretBytes = sharedSecretInput.toByteArray(StandardCharsets.UTF_8)
+            val accountId = tokenVault.getActiveAccountId() ?: "local"
+            val resolvedSecret = sharedSecretInput?.trim()?.takeIf { it.isNotEmpty() }
+                ?: tokenVault.getRobotSecret(accountId, info.robotId)
+            if (resolvedSecret.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        pendingPairDevice = device,
+                        errorMessage = "No pairing secret stored for ${info.robotId}; enter secret to pair"
+                    )
+                }
+                return@launch
+            }
+
+            val secretBytes = resolvedSecret.toByteArray(StandardCharsets.UTF_8)
             val pairing = bleClient.performPairingChallenge(info.robotId, secretBytes).getOrElse { err ->
                 _uiState.update { it.copy(errorMessage = "BLE pairing challenge failed: ${err.message}") }
                 return@launch
@@ -163,10 +268,14 @@ class PairingViewModel @Inject constructor(
                 _uiState.update { it.copy(errorMessage = "BLE pairing authentication rejected") }
                 return@launch
             }
+
+            // Persist per-robot secret in encrypted SecureTokenVault so future reconnects never rely on dev defaults
+            tokenVault.saveRobotSecret(accountId, info.robotId, resolvedSecret)
             activeBleSessionKey = pairing.sessionKeyBytes
             val pairResult = robotManager.pairRobot(
                 robotId = pairing.robotId,
-                displayName = device.name ?: pairing.robotId
+                displayName = device.name ?: pairing.robotId,
+                accountId = accountId
             )
             pairResult.fold(
                 onSuccess = { session ->
@@ -174,11 +283,21 @@ class PairingViewModel @Inject constructor(
                         robotId = session.robotId,
                         connectionMode = RobotConnectionMode.BLE_BOOTSTRAP
                     )
+                    val proofHex = Sha256Digest().hashString(resolvedSecret)
+                    val cloudSynced = registerRobotWithCloudIfSignedIn(
+                        robotUid = session.robotId,
+                        displayName = session.displayName,
+                        firmwareVersion = info.firmwareVersion,
+                        pairingProof = proofHex
+                    )
+                    val cloudNote = if (cloudSynced) " & registered on Buddy Cloud" else ""
                     _uiState.update {
                         it.copy(
                             selectedRobotId = session.robotId,
                             displayName = session.displayName,
-                            statusMessage = "Paired ${session.displayName} over BLE (${info.firmwareVersion})"
+                            hasSavedRobotSecret = true,
+                            pairingSecretInput = "",
+                            statusMessage = "Paired ${session.displayName} over BLE (${info.firmwareVersion}) & vaulted secret$cloudNote"
                         )
                     }
                 },
@@ -214,8 +333,13 @@ class PairingViewModel @Inject constructor(
             bleClient.sendWifiProvisioning(payload).fold(
                 onSuccess = {
                     _uiState.update {
-                        it.copy(statusMessage = "Encrypted Wi-Fi credentials sent to ${state.selectedRobotId}")
+                        it.copy(
+                            wifiProvisioned = true,
+                            statusMessage = "Wi-Fi credentials sent to ${state.selectedRobotId}. Discovering robot IP on Wi-Fi..."
+                        )
                     }
+                    // Auto-discover the ESP32-S3's newly assigned Wi-Fi IP over mDNS
+                    startWifiDiscovery()
                 },
                 onFailure = { err ->
                     _uiState.update { it.copy(errorMessage = "Wi-Fi provisioning failed: ${err.message}") }
@@ -239,7 +363,16 @@ class PairingViewModel @Inject constructor(
                         val next = cur.discoveredWifiRobots.filterNot {
                             it.hostAddress == wifiRobot.hostAddress && it.port == wifiRobot.port
                         } + wifiRobot
-                        cur.copy(discoveredWifiRobots = next)
+                        val shouldAutoFill = cur.wsHost.isBlank() ||
+                            cur.wsHost == "192.168.1.50" ||
+                            wifiRobot.serviceName.contains(cur.selectedRobotId, ignoreCase = true) ||
+                            cur.wifiProvisioned
+                        cur.copy(
+                            discoveredWifiRobots = next,
+                            wsHost = if (shouldAutoFill) wifiRobot.hostAddress else cur.wsHost,
+                            wsPort = if (shouldAutoFill) wifiRobot.port.toString() else cur.wsPort,
+                            statusMessage = "Found robot on Wi-Fi: ${wifiRobot.hostAddress}:${wifiRobot.port}"
+                        )
                     }
                 }
         }
@@ -287,6 +420,17 @@ class PairingViewModel @Inject constructor(
                     connectionMode = RobotConnectionMode.WIFI_WEBSOCKET
                 )
                 robotManager.selectActiveRobot(session.robotId)
+                viewModelScope.launch {
+                    val acct = tokenVault.getActiveAccountId() ?: "local"
+                    val proofSource = tokenVault.getRobotSecret(acct, session.robotId) ?: "wifi-${session.robotId}"
+                    val proofHex = Sha256Digest().hashString(proofSource)
+                    registerRobotWithCloudIfSignedIn(
+                        robotUid = session.robotId,
+                        displayName = session.displayName,
+                        firmwareVersion = "1.0.0",
+                        pairingProof = proofHex
+                    )
+                }
                 _uiState.update {
                     it.copy(statusMessage = "Registered ${session.displayName} & connecting to $url")
                 }
@@ -307,6 +451,28 @@ class PairingViewModel @Inject constructor(
             )
         }
         _uiState.update { it.copy(statusMessage = "Disconnected from robot WebSocket") }
+    }
+
+    private suspend fun registerRobotWithCloudIfSignedIn(
+        robotUid: String,
+        displayName: String,
+        firmwareVersion: String,
+        pairingProof: String
+    ): Boolean {
+        if (tokenVault.getAccessToken().isNullOrBlank()) return false
+        val safeProof = if (pairingProof.length >= 8) pairingProof else pairingProof.padEnd(8, '0')
+        val res = cloudApi.pairRobot(
+            PairRobotRequestDto(
+                robotUid = robotUid,
+                name = displayName.ifBlank { robotUid },
+                firmwareVersion = firmwareVersion.ifBlank { "1.0.0" },
+                pairingProof = safeProof
+            )
+        )
+        return res.onSuccess { remote ->
+            val acct = tokenVault.getActiveAccountId() ?: remote.accountId
+            tokenVault.saveCloudRobotId(acct, robotUid, remote.robotId)
+        }.isSuccess
     }
 
     override fun onCleared() {

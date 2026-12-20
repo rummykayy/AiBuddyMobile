@@ -1,6 +1,7 @@
 package com.buddy.mobile.core.database
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -70,6 +71,36 @@ fun interface DatabaseClock {
     fun nowEpochMs(): Long
 }
 
+@Serializable
+data class PersistedRobotConfigPayload(
+    val sessionId: String,
+    val preferredAudioSource: String = "ROBOT_MIC_WIFI",
+    val preferredAudioSink: String = "ROBOT_SPEAKER_WIFI"
+)
+
+data class PersistedRobotRecord(
+    val robotId: String,
+    val displayName: String,
+    val accountId: String,
+    val sessionId: String,
+    val aiMode: String,
+    val preferredAudioSource: String,
+    val preferredAudioSink: String,
+    val firmwareVersion: String = "1.0.0-n16r8",
+    val lastSeenEpochMs: Long
+)
+
+data class PersistedTurnRecord(
+    val messageId: String,
+    val robotId: String,
+    val accountId: String,
+    val sessionId: String,
+    val role: String,
+    val text: String,
+    val executionMode: String,
+    val timestampMs: Long
+)
+
 interface MemoryRepository {
     fun observeRobotMemories(accountId: String, robotId: String): Flow<List<MemoryRecord>>
     suspend fun getRobotMemories(accountId: String, robotId: String): List<MemoryRecord>
@@ -118,6 +149,19 @@ interface MemoryRepository {
     )
 
     suspend fun purgeSyncedTombstones(olderThanEpochMs: Long): Int
+
+    // Robot & Conversation persistence backed by BuddyDatabase (RobotDao, ConversationDao, MessageDao)
+    suspend fun upsertPairedRobot(robot: PersistedRobotRecord) {}
+    suspend fun getPairedRobots(accountId: String = "local"): List<PersistedRobotRecord> = emptyList()
+    suspend fun getActiveAccountIdOrDefault(fallback: String = "local"): String = fallback
+    suspend fun deletePairedRobot(accountId: String, robotId: String) {}
+    suspend fun saveConversationTurn(turn: PersistedTurnRecord) {}
+    suspend fun getRecentConversationTurns(
+        accountId: String,
+        robotId: String,
+        limit: Int = 24
+    ): List<PersistedTurnRecord> = emptyList()
+    suspend fun clearConversationHistory(accountId: String, robotId: String) {}
 }
 
 /**
@@ -129,8 +173,18 @@ interface MemoryRepository {
 class LocalFirstMemoryRepository @Inject constructor(
     private val memoryDao: MemoryDao,
     private val syncQueueDao: MemorySyncQueueDao,
+    private val robotDao: RobotDao?,
+    private val conversationDao: ConversationDao?,
+    private val messageDao: MessageDao?,
+    private val accountDao: AccountDao?,
     private val clock: DatabaseClock = DatabaseClock { System.currentTimeMillis() }
 ) : MemoryRepository {
+
+    constructor(
+        memoryDao: MemoryDao,
+        syncQueueDao: MemorySyncQueueDao,
+        clock: DatabaseClock = DatabaseClock { System.currentTimeMillis() }
+    ) : this(memoryDao, syncQueueDao, null, null, null, null, clock)
 
     private val json = Json {
         encodeDefaults = true
@@ -437,6 +491,124 @@ class LocalFirstMemoryRepository @Inject constructor(
     private fun requireValidAccountAndRobot(accountId: String, robotId: String) {
         require(accountId.isNotBlank()) { "accountId must not be blank" }
         require(robotId.isNotBlank()) { "robotId must not be blank" }
+    }
+
+    override suspend fun upsertPairedRobot(robot: PersistedRobotRecord) {
+        val dao = robotDao ?: return
+        val now = clock.nowEpochMs()
+        val cfg = json.encodeToString(
+            PersistedRobotConfigPayload(
+                sessionId = robot.sessionId,
+                preferredAudioSource = robot.preferredAudioSource,
+                preferredAudioSink = robot.preferredAudioSink
+            )
+        )
+        dao.upsertRobot(
+            RobotEntity(
+                robotId = robot.robotId,
+                accountId = robot.accountId,
+                name = robot.displayName,
+                firmwareVersion = robot.firmwareVersion,
+                lastSeenEpochMs = robot.lastSeenEpochMs.takeIf { it > 0L } ?: now,
+                aiMode = robot.aiMode,
+                configJson = cfg,
+                isPaired = true,
+                updatedAtEpochMs = now
+            )
+        )
+    }
+
+    override suspend fun getActiveAccountIdOrDefault(fallback: String): String {
+        return runCatching { accountDao?.observeActiveAccount()?.firstOrNull()?.accountId }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: fallback
+    }
+
+    override suspend fun getPairedRobots(accountId: String): List<PersistedRobotRecord> {
+        val dao = robotDao ?: return emptyList()
+        val entities = dao.observeRobotsForAccount(accountId).firstOrNull().orEmpty()
+        return entities.map { entity ->
+            val cfg = runCatching {
+                json.decodeFromString<PersistedRobotConfigPayload>(entity.configJson)
+            }.getOrNull()
+            PersistedRobotRecord(
+                robotId = entity.robotId,
+                displayName = entity.name,
+                accountId = entity.accountId,
+                sessionId = cfg?.sessionId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                aiMode = entity.aiMode,
+                preferredAudioSource = cfg?.preferredAudioSource ?: "ROBOT_MIC_WIFI",
+                preferredAudioSink = cfg?.preferredAudioSink ?: "ROBOT_SPEAKER_WIFI",
+                firmwareVersion = entity.firmwareVersion,
+                lastSeenEpochMs = entity.lastSeenEpochMs
+            )
+        }
+    }
+
+    override suspend fun deletePairedRobot(accountId: String, robotId: String) {
+        messageDao?.deleteMessagesForRobot(accountId, robotId)
+        conversationDao?.deleteByRobotScoped(accountId, robotId)
+        robotDao?.deleteRobotScoped(accountId, robotId)
+    }
+
+    override suspend fun saveConversationTurn(turn: PersistedTurnRecord) {
+        val convDao = conversationDao ?: return
+        val msgDao = messageDao ?: return
+        val existingConv = convDao.getBySessionScoped(turn.accountId, turn.robotId, turn.sessionId)
+        val conversationId = existingConv?.conversationId ?: "${turn.accountId}_${turn.robotId}_${turn.sessionId}"
+        convDao.upsertConversation(
+            ConversationEntity(
+                conversationId = conversationId,
+                accountId = turn.accountId,
+                robotId = turn.robotId,
+                sessionId = turn.sessionId,
+                title = existingConv?.title ?: "Buddy Session",
+                startedAtEpochMs = existingConv?.startedAtEpochMs ?: turn.timestampMs,
+                lastMessageAtEpochMs = turn.timestampMs,
+                isArchived = false
+            )
+        )
+        msgDao.insertMessage(
+            MessageEntity(
+                messageId = turn.messageId,
+                conversationId = conversationId,
+                accountId = turn.accountId,
+                robotId = turn.robotId,
+                sessionId = turn.sessionId,
+                senderRole = turn.role,
+                content = turn.text,
+                executionMode = turn.executionMode,
+                createdAtEpochMs = turn.timestampMs
+            )
+        )
+    }
+
+    override suspend fun getRecentConversationTurns(
+        accountId: String,
+        robotId: String,
+        limit: Int
+    ): List<PersistedTurnRecord> {
+        val msgDao = messageDao ?: return emptyList()
+        return msgDao.getRecentMessagesForRobot(accountId, robotId, limit)
+            .sortedBy { it.createdAtEpochMs }
+            .map { entity ->
+                PersistedTurnRecord(
+                    messageId = entity.messageId,
+                    robotId = entity.robotId,
+                    accountId = entity.accountId,
+                    sessionId = entity.sessionId,
+                    role = entity.senderRole,
+                    text = entity.content,
+                    executionMode = entity.executionMode,
+                    timestampMs = entity.createdAtEpochMs
+                )
+            }
+    }
+
+    override suspend fun clearConversationHistory(accountId: String, robotId: String) {
+        messageDao?.deleteMessagesForRobot(accountId, robotId)
+        conversationDao?.deleteByRobotScoped(accountId, robotId)
     }
 
     private fun MemoryEntity.toRecord(): MemoryRecord = MemoryRecord(

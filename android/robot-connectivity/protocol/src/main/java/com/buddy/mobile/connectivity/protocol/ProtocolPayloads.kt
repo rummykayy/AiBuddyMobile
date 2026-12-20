@@ -73,7 +73,8 @@ data class RobotStatusPayload(
     @SerialName("wifi_rssi") val wifiRssi: Int? = null,
     @SerialName("ai_mode") val aiMode: String,
     @SerialName("firmware_version") val firmwareVersion: String,
-    @SerialName("safety_stop_active") val safetyStopActive: Boolean = false
+    @SerialName("safety_stop_active") val safetyStopActive: Boolean = false,
+    @SerialName("supported_audio_codecs") val supportedAudioCodecs: List<String> = listOf("pcm_s16le")
 )
 
 @Serializable
@@ -86,7 +87,10 @@ data class RobotErrorPayload(
 @Serializable
 data class HeartbeatPayload(
     @SerialName("uptime_ms") val uptimeMs: Long,
-    @SerialName("free_heap_bytes") val freeHeapBytes: Long? = null
+    @SerialName("free_heap_bytes") val freeHeapBytes: Long? = null,
+    @SerialName("wifi_rssi") val wifiRssi: Int? = null,
+    @SerialName("safety_stop") val safetyStop: Boolean? = null,
+    @SerialName("motor_pwm_ready") val motorPwmReady: Boolean? = null
 )
 
 @Serializable

@@ -29,6 +29,7 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(project(":core:common"))
+    implementation(project(":core:database"))
     implementation(project(":ai-runtime:inference-scheduler"))
     implementation(project(":robot-connectivity:protocol"))
 

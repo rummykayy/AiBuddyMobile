@@ -40,6 +40,7 @@ data class RobotSessionState(
     val batteryPercent: Int? = null,
     val wifiRssi: Int? = null,
     val safetyStopActive: Boolean = false,
+    val motorPwmReady: Boolean? = null,
     val activeAiMode: AiExecutionMode = AiExecutionMode.LOCAL_QWEN,
     val preferredAudioSource: String = "ROBOT_MIC_WIFI",
     val preferredAudioSink: String = "ROBOT_SPEAKER_WIFI",

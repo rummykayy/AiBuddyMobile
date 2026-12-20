@@ -1,6 +1,7 @@
 package com.buddy.mobile.feature.dashboard
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Memory
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -41,10 +44,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -76,6 +84,7 @@ fun DashboardRoute(
     DashboardScreen(
         state = state,
         onSelectRobot = viewModel::selectActiveRobot,
+        onSendRobotCommand = viewModel::sendRobotCommand,
         onEmergencyStop = viewModel::triggerEmergencyStop,
         onUnpairRobot = viewModel::unpairRobot,
         onToggleLanguage = viewModel::toggleLanguage,
@@ -94,6 +103,7 @@ fun DashboardRoute(
 fun DashboardScreen(
     state: DashboardUiState,
     onSelectRobot: (String) -> Unit,
+    onSendRobotCommand: (String, String) -> Unit = { _, _ -> },
     onEmergencyStop: (String) -> Unit,
     onUnpairRobot: (String) -> Unit,
     onToggleLanguage: () -> Unit = {},
@@ -113,13 +123,24 @@ fun DashboardScreen(
         item {
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.outlinedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = Color.Transparent
                 ),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    MaterialTheme.colorScheme.surface
+                                )
+                            )
+                        )
+                        .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
@@ -129,12 +150,12 @@ fun DashboardScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Buddy Command Center",
+                                text = "My robots",
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Multi-Robot Local AI Host",
+                                text = "Manage connections and voice",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -166,14 +187,16 @@ fun DashboardScreen(
                             AudioPipelineState.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                         StatusPill(
-                            label = "Audio: ${state.audioState.name}",
+                            label = if (state.audioState == AudioPipelineState.LISTENING) {
+                                if (state.activeAudioRouting?.source?.name == "ROBOT_MIC_WIFI") "Robot mic selected" else "Phone mic selected"
+                            } else state.audioState.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() },
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                             contentColor = audioColor,
                             borderColor = audioColor.copy(alpha = 0.5f)
                         )
                         state.activeAudioRouting?.let { route ->
                             StatusPill(
-                                label = "${route.source.name} -> ${route.sink.name}",
+                                label = routeLabel(route.source.name, route.sink.name),
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -191,19 +214,6 @@ fun DashboardScreen(
                                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
-                        StatusPill(
-                            label = "Traces: ${state.recentTraceCount} -> ${state.laptopTraceUrl.removePrefix("http://")}",
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                    state.latestTrace?.let { trace ->
-                        Text(
-                            text = "Latest Trace [${trace.category.name}]: ${trace.title} — ${trace.detail}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
-                        )
                     }
                 }
             }
@@ -349,6 +359,7 @@ fun DashboardScreen(
                     robot = robot,
                     isActive = robot.robotId == state.activeRobotId,
                     onSelect = { onSelectRobot(robot.robotId) },
+                    onQuickCommand = { cmd -> onSendRobotCommand(robot.robotId, cmd) },
                     onEmergencyStop = { onEmergencyStop(robot.robotId) },
                     onOpenConversation = {
                         onSelectRobot(robot.robotId)
@@ -367,6 +378,7 @@ private fun RobotSessionCard(
     robot: RobotSessionState,
     isActive: Boolean,
     onSelect: () -> Unit,
+    onQuickCommand: (String) -> Unit,
     onEmergencyStop: () -> Unit,
     onOpenConversation: () -> Unit,
     onUnpair: () -> Unit
@@ -439,7 +451,7 @@ private fun RobotSessionCard(
                             }
                         }
                         Text(
-                            text = "ID: ${robot.robotId} • ${robot.memoryNamespace}",
+                            text = "${robot.robotId}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -455,7 +467,7 @@ private fun RobotSessionCard(
                 val isConnected = robot.connectionMode == RobotConnectionMode.WIFI_WEBSOCKET ||
                     robot.connectionMode == RobotConnectionMode.BLE_BOOTSTRAP
                 StatusPill(
-                    label = robot.connectionMode.name,
+                    label = if (isConnected) "Connected" else "Disconnected",
                     containerColor = if (isConnected) {
                         MaterialTheme.colorScheme.tertiaryContainer
                     } else {
@@ -468,12 +480,40 @@ private fun RobotSessionCard(
                     }
                 )
                 StatusPill(
-                    label = "Bat ${robot.batteryPercent?.let { "$it%" } ?: "N/A"}",
+                    label = robot.batteryPercent?.let { "Battery $it%" } ?: "Battery unknown",
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     icon = {
                         Icon(
                             Icons.Default.BatteryChargingFull,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                )
+                robot.wifiRssi?.let { rssi ->
+                    StatusPill(
+                        label = "Wi-Fi $rssi dBm",
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        icon = {
+                            Icon(
+                                Icons.Default.Wifi,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    )
+                }
+                StatusPill(
+                    label = "OLED 1.3\" + L298N",
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.tertiary,
+                    icon = {
+                        Icon(
+                            Icons.Default.DirectionsCar,
                             contentDescription = null,
                             modifier = Modifier.size(13.dp),
                             tint = MaterialTheme.colorScheme.tertiary
@@ -486,7 +526,7 @@ private fun RobotSessionCard(
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 StatusPill(
-                    label = "${robot.preferredAudioSource} -> ${robot.preferredAudioSink}",
+                    label = routeLabel(robot.preferredAudioSource, robot.preferredAudioSink),
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = MaterialTheme.colorScheme.primary,
                     icon = {
@@ -519,7 +559,7 @@ private fun RobotSessionCard(
                     }
                 }
                 Button(onClick = onOpenConversation) {
-                    Text("Chat")
+                    Text("Talk & drive")
                 }
                 Button(
                     onClick = onEmergencyStop,
@@ -532,7 +572,17 @@ private fun RobotSessionCard(
                     Spacer(Modifier.width(4.dp))
                     Text("STOP")
                 }
-                TextButton(onClick = onUnpair) {
+                var confirm by remember(robot.robotId) { mutableStateOf(false) }
+                if (confirm) {
+                    AlertDialog(
+                        onDismissRequest = { confirm = false },
+                        title = { Text("Unpair ${robot.displayName}?") },
+                        text = { Text("You’ll need to pair this robot again to control it.") },
+                        confirmButton = { TextButton(onClick = { confirm = false; onUnpair() }) { Text("Unpair") } },
+                        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+                    )
+                }
+                TextButton(onClick = { confirm = true }) {
                     Text("Unpair", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -589,4 +639,11 @@ private fun StatusPill(
             )
         }
     }
+}
+
+
+private fun routeLabel(source: String, sink: String): String {
+    val mic = if (source == "ROBOT_MIC_WIFI") "Robot mic" else "Phone mic"
+    val speaker = if (sink == "ROBOT_SPEAKER_WIFI") "robot speaker" else "phone speaker"
+    return "$mic → $speaker"
 }

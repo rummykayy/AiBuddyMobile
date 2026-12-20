@@ -53,6 +53,7 @@ class BuddyTraceStreamer @Inject constructor(
         .build()
 
     fun start() {
+        if (!BuildConfig.DEBUG) return
         if (!started.compareAndSet(false, true)) return
 
         // Stream individual trace events immediately
@@ -116,6 +117,7 @@ class BuddyTraceStreamer @Inject constructor(
     }
 
     private fun postTracePayload(events: List<BuddyTraceEvent>, includeSnapshot: Boolean) {
+        if (!BuildConfig.DEBUG) return
         val prefs = BuddyRuntimeConfig.prefs.value
         if (!prefs.enableLaptopTraceStream) return
         val baseUrl = prefs.laptopTraceUrl.trim().trimEnd('/')

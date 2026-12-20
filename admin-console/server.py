@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-Buddy Mobile AI - Laptop Admin Telemetry & Trace Console
-Zero-dependency HTTP + SSE server for real-time ESP32-S3 <-> Phone <-> AI traces.
-Run: python server.py [--port 8787] [--esp-host 192.168.18.163] [--esp-port 8765]
+Buddy Mobile AI - Laptop Admin Telemetry, Car Remote & USB/Wi-Fi ESP32-S3-N16R8 Console
+Zero-dependency HTTP + SSE server for real-time ESP32-S3-N16R8 <-> Phone <-> AI traces,
+live WebSocket robot control, audio benching, OTA hooks, and USB-Serial CLI bridging.
+
+Run: python server.py [--port 8787] [--esp-host buddy-esp32s3-01.local] [--esp-port 8765] [--com-port COM10]
 """
 
 from __future__ import annotations
@@ -17,18 +19,169 @@ import math
 import os
 from pathlib import Path
 import queue
+import re
 import socket
 import struct
+import subprocess
 import threading
 import time
+import uuid
 from urllib.parse import parse_qs, urlparse
 
 MAX_TRACES = 1000
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+def get_laptop_lan_ips() -> list[str]:
+    ips: list[str] = []
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            primary = s.getsockname()[0]
+            if primary and not primary.startswith("127.") and primary not in ips:
+                ips.insert(0, primary)
+    except Exception:
+        pass
+    return ips or ["127.0.0.1"]
+
+
+def list_serial_ports() -> list[str]:
+    if os.name == "nt":
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "[System.IO.Ports.SerialPort]::GetPortNames()"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+            )
+            if proc.returncode == 0:
+                return sorted([ln.strip() for ln in proc.stdout.splitlines() if ln.strip()])
+        except Exception:
+            pass
+    else:
+        devs = sorted(
+            [f"/dev/{name}" for name in os.listdir("/dev") if name.startswith(("ttyUSB", "ttyACM"))]
+        )
+        return devs
+    return []
+
+
+_serial_busy = threading.Lock()
+
+
+def run_serial_cli_command(port_name: str, command: str, baud: int = 115200, wait_s: float = 0.75) -> dict:
+    # Never queue movement behind a slow probe or retry a timed-out motor command.
+    if not _serial_busy.acquire(blocking=False):
+        return {"ok": False, "error": "USB busy. Command not sent."}
+    try:
+        result = _serial_exchange(port_name, command, baud, wait_s)
+        if result.get("ok") and not result.get("output"):
+            return {"ok": False, "error": "No ESP32 response. Command unconfirmed."}
+        if "denied" in result.get("error", "").lower():
+            return {"ok": False, "error": "USB port unavailable. Close other serial monitors and check access."}
+        return result
+    finally:
+        _serial_busy.release()
+
+
+def _serial_exchange(port_name: str, command: str, baud: int, wait_s: float) -> dict:
+    port_name = (port_name or "").strip()
+    command = (command or "").strip()
+    if not port_name:
+        return {"ok": False, "error": "Serial port is required (e.g., COM10)"}
+    if not command:
+        return {"ok": False, "error": "Command must not be empty"}
+
+    # Try pyserial if installed, otherwise use .NET SerialPort on Windows cleanly
+    try:
+        import serial  # type: ignore
+
+        with serial.Serial(port_name, baud, timeout=wait_s, write_timeout=1.2) as ser:
+            ser.dtr = True
+            time.sleep(0.2)
+            ser.reset_input_buffer()
+            ser.write((command + "\n").encode("utf-8"))
+            ser.flush()
+            time.sleep(wait_s)
+            raw = ser.read_all() or b""
+            output = raw.decode("utf-8", errors="replace").strip()
+            return {"ok": True, "port": port_name, "command": command, "output": output}
+    except ImportError:
+        pass
+    except Exception as exc:
+        return {"ok": False, "port": port_name, "command": command, "error": str(exc)}
+
+    if os.name != "nt":
+        return {"ok": False, "port": port_name, "command": command, "error": "pyserial not installed"}
+
+    safe_port = port_name.replace("'", "''")
+    b64_cmd = base64.b64encode((command + "\n").encode("utf-8")).decode("ascii")
+    wait_ms = max(250, min(int(wait_s * 1000), 4000))
+    ps_script = (
+        "$ErrorActionPreference = 'Stop';"
+        f"$sp = New-Object System.IO.Ports.SerialPort('{safe_port}', {baud}, 'None', 8, 'One');"
+        f"$sp.ReadTimeout = 1200; $sp.WriteTimeout = 1200; $sp.DtrEnable = $true; $sp.Open();"
+        f"try {{ Start-Sleep -Milliseconds 200; $sp.DiscardInBuffer(); "
+        f"$bytes = [Convert]::FromBase64String('{b64_cmd}'); $sp.Write($bytes, 0, $bytes.Length); "
+        f"Start-Sleep -Milliseconds {wait_ms}; Write-Output $sp.ReadExisting() }} finally {{ $sp.Close() }}"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=8.0,
+        )
+        if proc.returncode != 0:
+            err_txt = (proc.stderr or proc.stdout or "Serial error").strip()
+            return {"ok": False, "port": port_name, "command": command, "error": err_txt}
+        return {"ok": True, "port": port_name, "command": command, "output": proc.stdout.strip()}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "port": port_name, "error": "USB timeout. Check the cable and close other serial monitors. Command unconfirmed."}
+    except Exception as exc:
+        return {"ok": False, "port": port_name, "command": command, "error": str(exc)}
+
+
+def parse_buddy_status_line(text: str) -> dict:
+    parsed: dict = {}
+    if not text:
+        return parsed
+    patterns = {
+        "robot_id": r"ID=([^\s]+)",
+        "hw": r"HW=([^\s]+)",
+        "fw": r"FW=([^\s]+)",
+        "ota_slot": r"Slot=([^\s(]+)",
+        "wifi": r"WiFi=([^\s]+)",
+        "ip": r"IP=([0-9.]+)",
+        "ws_port": r"Port=(\d+)",
+        "tls": r"TLS=(\d+)",
+        "session": r"Session=(\d+)",
+        "volume_pct": r"Vol=(\d+)%",
+        "battery_pct": r"Batt=(\d+)%",
+        "heap_bytes": r"Heap=(\d+)",
+        "psram": r"PSRAM=([0-9/]+)",
+    }
+    for key, pat in patterns.items():
+        m = re.search(pat, text)
+        if m:
+            val = m.group(1)
+            if key in ("ws_port", "tls", "session", "volume_pct", "battery_pct", "heap_bytes"):
+                parsed[key] = int(val)
+            else:
+                parsed[key] = val
+    return parsed
+
+
 class TelemetryStore:
-    def __init__(self, esp_host: str, esp_port: int) -> None:
+    def __init__(self, esp_host: str, esp_port: int, com_port: str = "") -> None:
         self._lock = threading.Lock()
         self._traces: deque[dict] = deque(maxlen=MAX_TRACES)
         self._snapshot: dict = {
@@ -46,11 +199,22 @@ class TelemetryStore:
             "robot_ai_mode": None,
             "paired_count": 0,
             "last_probe": None,
+            "last_serial_status": None,
         }
         self._esp_host = esp_host
         self._esp_port = esp_port
+        self._com_port = com_port
         self._last_mic_wav: bytes | None = None
         self._subscribers: list[queue.Queue[str]] = []
+
+    def set_target(self, esp_host: str | None = None, esp_port: int | None = None, com_port: str | None = None) -> None:
+        with self._lock:
+            if esp_host:
+                self._esp_host = esp_host
+            if esp_port:
+                self._esp_port = esp_port
+            if com_port is not None:
+                self._com_port = com_port
 
     def add_events(self, events: list[dict], snapshot: dict | None = None) -> None:
         now_ms = int(time.time() * 1000)
@@ -113,6 +277,9 @@ class TelemetryStore:
         with self._lock:
             rows = list(self._traces)
             snap = dict(self._snapshot)
+            esp_host = self._esp_host
+            esp_port = self._esp_port
+            com_port = self._com_port
         if cat_u and cat_u != "ALL":
             rows = [r for r in rows if (r.get("category") or "").upper() == cat_u]
         if lvl_u and lvl_u != "ALL":
@@ -129,8 +296,10 @@ class TelemetryStore:
             "snapshot": snap,
             "traces": rows[-400:],
             "total": len(rows),
-            "esp_host": self._esp_host,
-            "esp_port": self._esp_port,
+            "esp_host": esp_host,
+            "esp_port": esp_port,
+            "com_port": com_port,
+            "laptop_ips": get_laptop_lan_ips(),
             "server_time_iso": datetime.now(timezone.utc).astimezone().isoformat(),
         }
 
@@ -175,6 +344,28 @@ def _ws_recv(sock: socket.socket) -> tuple[int, bytes]:
     return op, exact(n)
 
 
+def _ws_connect_and_handshake(host: str, port: int, timeout_s: float = 3.5) -> socket.socket:
+    s = socket.create_connection((host, port), timeout=timeout_s)
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    req = (
+        f"GET / HTTP/1.1\r\nHost: {host}:{port}\r\n"
+        f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+    s.sendall(req.encode("ascii"))
+    resp = b""
+    while b"\r\n\r\n" not in resp:
+        chunk = s.recv(1024)
+        if not chunk:
+            s.close()
+            raise RuntimeError("WebSocket handshake failed")
+        resp += chunk
+    if b"101" not in resp.split(b"\r\n")[0]:
+        s.close()
+        raise RuntimeError(f"Unexpected WS response: {resp[:80]!r}")
+    return s
+
+
 def build_wav_bytes(pcm16_bytes: bytes, sample_rate: int = 16000, channels: int = 1) -> bytes:
     data_size = len(pcm16_bytes)
     byte_rate = sample_rate * channels * 2
@@ -198,24 +389,10 @@ def build_wav_bytes(pcm16_bytes: bytes, sample_rate: int = 16000, channels: int 
     return header + pcm16_bytes
 
 
-def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0) -> tuple[dict, bytes]:
+def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0, *, on_first_frame=None) -> tuple[dict, bytes]:
     t0 = time.time()
-    s = socket.create_connection((host, port), timeout=4.0)
+    s = _ws_connect_and_handshake(host, port, timeout_s=4.0)
     try:
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        req = (
-            f"GET / HTTP/1.1\r\nHost: {host}:{port}\r\n"
-            f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        )
-        s.sendall(req.encode("ascii"))
-        resp = b""
-        while b"\r\n\r\n" not in resp:
-            chunk = s.recv(1024)
-            if not chunk:
-                raise RuntimeError("Handshake failed")
-            resp += chunk
-
         ts = max(1, int(time.time()))
         stream_id = f"admin-mic-{ts}"
         start_msg = {
@@ -231,7 +408,7 @@ def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0) -> tuple[di
                 "direction": "robot_to_phone",
                 "sample_rate_hz": 16000,
                 "channels": 1,
-                "codec": "pcm16",
+                "codec": "pcm_s16le",
             },
         }
         _ws_send(s, json.dumps(start_msg), opcode=1)
@@ -239,15 +416,21 @@ def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0) -> tuple[di
         s.settimeout(0.35)
         pcm_buf = bytearray()
         frames = 0
-        deadline = time.time() + max(0.5, min(duration_s, 4.0))
-        while time.time() < deadline:
+        duration = max(0.5, min(duration_s, 4.0))
+        deadline = time.monotonic() + duration
+        while time.monotonic() < deadline:
             try:
                 op, data = _ws_recv(s)
-                if op == 2 and len(data) > 16 and data[:2] == b"BD":
-                    frames += 1
-                    pcm_buf.extend(data[16:])
-            except Exception:
-                pass
+            except socket.timeout:
+                continue
+            if op == 8:
+                raise EOFError("Robot closed microphone stream")
+            if op == 2 and len(data) > 16 and data[:2] == b"BD":
+                if not frames and on_first_frame:
+                    deadline = time.monotonic() + duration
+                    on_first_frame()
+                frames += 1
+                pcm_buf.extend(data[16:])
 
         end_msg = {
             "protocol_version": 1,
@@ -267,10 +450,21 @@ def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0) -> tuple[di
             mean_val = sum(samples) / sample_count
             rms = math.sqrt(sum(x * x for x in samples) / sample_count)
             peak_abs = max(abs(x) for x in samples)
+            clip_samples = sum(1 for x in samples if abs(x) >= 32000)
         else:
             mean_val = 0.0
             rms = 0.0
             peak_abs = 0
+            clip_samples = 0
+
+        if sample_count == 0 or peak_abs == 0:
+            audio_quality = "disconnected_or_zero"
+        elif clip_samples > max(10, sample_count // 100) or rms >= 6000.0:
+            audio_quality = "clipping_or_loose_wire"
+        elif rms < 80.0:
+            audio_quality = "too_quiet"
+        else:
+            audio_quality = "clean"
 
         wav = build_wav_bytes(bytes(pcm_buf))
         res = {
@@ -284,6 +478,8 @@ def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0) -> tuple[di
             "dc_mean": round(mean_val, 2),
             "rms": round(rms, 1),
             "peak_abs": int(peak_abs),
+            "clip_samples": int(clip_samples),
+            "audio_quality": audio_quality,
             "signal_detected": rms >= 80.0 and peak_abs >= 200,
             "elapsed_ms": int((time.time() - t0) * 1000),
             "wav_url": f"/api/esp32/last-mic.wav?t={int(time.time() * 1000)}" if frames > 0 else None,
@@ -293,33 +489,100 @@ def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0) -> tuple[di
         s.close()
 
 
+def transcribe_wav_bytes_sapi(wav_bytes: bytes) -> dict:
+    """Offline Windows System.Speech STT on captured 16 kHz WAV bytes."""
+    import os
+    import subprocess
+    import tempfile
+
+    if not wav_bytes or len(wav_bytes) <= 44:
+        return {"ok": False, "text": "", "confidence": 0.0, "engine": "windows-sapi", "error": "empty_wav"}
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            tf.write(wav_bytes)
+            tmp_path = tf.name
+
+        ps_script = (
+            "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; "
+            "$r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; "
+            "$r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
+            f"$r.SetInputToWaveFile('{tmp_path.replace(chr(39), chr(39)*2)}'); "
+            "$texts = @(); $confs = @(); "
+            "$res = $r.Recognize([TimeSpan]::FromSeconds(5)); "
+            "if ($null -ne $res) { "
+            "  if ($res.Text) { $texts += $res.Text; $confs += [double]$res.Confidence } "
+            "} "
+            "$r.Dispose(); "
+            "$avg = if ($confs.Count -gt 0) { ($confs | Measure-Object -Average).Average } else { 0.0 }; "
+            "[PSCustomObject]@{ text = ($texts -join ' '); confidence = [Math]::Round($avg, 3) } | ConvertTo-Json -Compress"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=12,
+        )
+        out = (proc.stdout or "").strip()
+        if proc.returncode != 0 or not out:
+            return {
+                "ok": False,
+                "text": "",
+                "confidence": 0.0,
+                "engine": "windows-sapi",
+                "error": (proc.stderr or f"exit_{proc.returncode}").strip()[:200],
+            }
+        parsed = json.loads(out)
+        text = str(parsed.get("text") or "").strip()
+        conf = float(parsed.get("confidence") or 0.0)
+        return {"ok": True, "text": text, "confidence": conf, "engine": "windows-sapi"}
+    except Exception as exc:
+        return {"ok": False, "text": "", "confidence": 0.0, "engine": "windows-sapi", "error": str(exc)[:200]}
+    finally:
+        if tmp_path:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 def probe_esp32_ws(host: str, port: int, play_tone: bool = False) -> dict:
     t0 = time.time()
-    s = socket.create_connection((host, port), timeout=3.5)
+    s = _ws_connect_and_handshake(host, port, timeout_s=3.5)
     try:
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        req = (
-            f"GET / HTTP/1.1\r\nHost: {host}:{port}\r\n"
-            f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        )
-        s.sendall(req.encode("ascii"))
-        resp = b""
-        while b"\r\n\r\n" not in resp:
-            chunk = s.recv(1024)
-            if not chunk:
-                raise RuntimeError("Handshake failed")
-            resp += chunk
-        if b"101" not in resp.split(b"\r\n")[0]:
-            raise RuntimeError(f"Unexpected WS response: {resp[:80]!r}")
-
         ts = max(1, int(time.time()))
+        session_id = "laptop-admin-probe"
+        start_env = {
+            "protocol_version": 1,
+            "robot_id": "buddy-esp32s3-01",
+            "session_id": session_id,
+            "message_id": uuid.uuid4().hex,
+            "sequence": 1,
+            "type": "session.start",
+            "timestamp": ts,
+            "payload": {
+                "client_id": "laptop-admin",
+                "auth_token": f"session-{session_id}",
+            },
+        }
+        _ws_send(s, json.dumps(start_env), opcode=1)
+
+        status_reply = {}
+        s.settimeout(1.5)
+        try:
+            op, data = _ws_recv(s)
+            if op == 1:
+                status_reply = json.loads(data.decode("utf-8", "replace"))
+        except Exception:
+            pass
+
         hb = {
             "protocol_version": 1,
-            "robot_id": "admin-probe",
-            "session_id": "laptop-admin-probe",
-            "message_id": f"probe-{ts}",
-            "sequence": 1,
+            "robot_id": start_env["robot_id"],
+            "session_id": session_id,
+            "message_id": uuid.uuid4().hex,
+            "sequence": 2,
             "type": "connection.heartbeat",
             "timestamp": ts,
             "payload": {"client_time_ms": int(time.time() * 1000)},
@@ -331,17 +594,26 @@ def probe_esp32_ws(host: str, port: int, play_tone: bool = False) -> dict:
         while time.time() < deadline:
             op, data = _ws_recv(s)
             if op == 1:
-                reply = json.loads(data.decode("utf-8", "replace"))
-                break
+                candidate = json.loads(data.decode("utf-8", "replace"))
+                if (candidate.get("type") == "connection.heartbeat"
+                        and candidate.get("session_id") == session_id
+                        and candidate.get("robot_id") == start_env["robot_id"]
+                        and isinstance(candidate.get("payload"), dict)):
+                    reply = candidate
+                    break
+                if not status_reply:
+                    status_reply = candidate
 
+        if not reply:
+            raise TimeoutError("No matching robot heartbeat")
         if play_tone:
             stream_id = f"admin-tone-{ts}"
             start_msg = {
                 "protocol_version": 1,
                 "robot_id": "buddy-esp32s3-01",
-                "session_id": "laptop-admin-probe",
+                "session_id": session_id,
                 "message_id": f"t0-{ts}",
-                "sequence": 2,
+                "sequence": 3,
                 "type": "audio.start",
                 "timestamp": ts,
                 "payload": {"stream_id": stream_id, "direction": "phone_to_robot", "sample_rate_hz": 16000, "channels": 1},
@@ -361,9 +633,9 @@ def probe_esp32_ws(host: str, port: int, play_tone: bool = False) -> dict:
             end_msg = {
                 "protocol_version": 1,
                 "robot_id": "buddy-esp32s3-01",
-                "session_id": "laptop-admin-probe",
+                "session_id": session_id,
                 "message_id": f"t1-{ts}",
-                "sequence": 3,
+                "sequence": 4,
                 "type": "audio.end",
                 "timestamp": ts + 1,
                 "payload": {"stream_id": stream_id, "reason": "admin_probe_chime"},
@@ -376,12 +648,108 @@ def probe_esp32_ws(host: str, port: int, play_tone: bool = False) -> dict:
             "host": host,
             "port": port,
             "rtt_ms": rtt_ms,
-            "tone_played": play_tone,
-            "robot_id": reply.get("robot_id"),
+            "tone_sent": play_tone,
+            "checked_ms": int(time.time() * 1000),
+            "robot_id": reply.get("robot_id") or status_reply.get("robot_id"),
+            "status_payload": status_reply.get("payload", {}),
             "payload": reply.get("payload", {}),
         }
     finally:
         s.close()
+
+
+def send_esp32_command_ws(
+    host: str, port: int, action: str, duration_ms: int = 800, speed: float = 0.7
+) -> dict:
+    t0 = time.time()
+    s = _ws_connect_and_handshake(host, port, timeout_s=3.5)
+    try:
+        ts = max(1, int(time.time()))
+        msg_id = uuid.uuid4().hex
+        cmd_msg = {
+            "protocol_version": 1,
+            "robot_id": "buddy-esp32s3-01",
+            "session_id": "laptop-admin-remote",
+            "message_id": msg_id,
+            "sequence": 1,
+            "type": "robot.command",
+            "timestamp": ts,
+            "payload": {
+                "action": action,
+                "duration_ms": int(duration_ms),
+                "speed": float(speed),
+                "priority": "safety" if action == "stop" else "normal",
+            },
+        }
+        _ws_send(s, json.dumps(cmd_msg), opcode=1)
+        s.settimeout(2.5)
+        reply = {}
+        deadline = time.time() + 2.5
+        while time.time() < deadline:
+            op, data = _ws_recv(s)
+            if op == 1:
+                candidate = json.loads(data.decode("utf-8", "replace"))
+                if (candidate.get("robot_id") != cmd_msg["robot_id"]
+                        or candidate.get("session_id") != cmd_msg["session_id"]):
+                    continue
+                if candidate.get("type") == "robot.error":
+                    reply = candidate
+                    break
+                ack = candidate.get("payload", {})
+                if (candidate.get("type") == "robot.ack"
+                        and ack.get("acked_message_id") == msg_id
+                        and ack.get("acked_sequence") == cmd_msg["sequence"]):
+                    reply = candidate
+                    break
+
+        rtt_ms = int((time.time() - t0) * 1000)
+        ok = reply.get("type") == "robot.ack" and reply.get("payload", {}).get("status") == "ok"
+        return {
+            "ok": ok,
+            "host": host,
+            "port": port,
+            "action": action,
+            "duration_ms": duration_ms,
+            "speed": speed,
+            "rtt_ms": rtt_ms,
+            "reply_type": reply.get("type"),
+            "payload": reply.get("payload", {}),
+        }
+    finally:
+        s.close()
+
+
+def discover_esp32_network_and_serial(store: TelemetryStore) -> dict:
+    ports = list_serial_ports()
+    com_port = store._com_port or (ports[0] if ports else "")
+    serial_info: dict = {"ports": ports, "selected_port": com_port}
+
+    resolved_ip = None
+    if com_port:
+        res = run_serial_cli_command(com_port, "status", wait_s=0.65)
+        serial_info["raw"] = res.get("output") or res.get("error") or ""
+        parsed = parse_buddy_status_line(res.get("output", ""))
+        serial_info["parsed"] = parsed
+        if parsed.get("ip") and parsed["ip"] != "0.0.0.0":
+            resolved_ip = parsed["ip"]
+            store.set_target(esp_host=resolved_ip, esp_port=parsed.get("ws_port") or store._esp_port, com_port=com_port)
+        elif com_port:
+            store.set_target(com_port=com_port)
+
+    mdns_ip = None
+    try:
+        mdns_ip = socket.gethostbyname("buddy-esp32s3-01.local")
+        if mdns_ip and not resolved_ip:
+            resolved_ip = mdns_ip
+            store.set_target(esp_host=resolved_ip)
+    except Exception:
+        pass
+
+    serial_info["mdns_ip"] = mdns_ip
+    serial_info["resolved_esp_host"] = resolved_ip or store._esp_host
+    serial_info["resolved_esp_port"] = store._esp_port
+    serial_info["laptop_ips"] = get_laptop_lan_ips()
+    return serial_info
 
 
 def make_handler(store: TelemetryStore):
@@ -419,6 +787,28 @@ def make_handler(store: TelemetryStore):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+                return
+
+            if parsed.path == "/api/serial/ports":
+                self._send_json(200, {"ports": list_serial_ports(), "default_port": store._com_port})
+                return
+
+            if parsed.path == "/api/esp32/discover":
+                info = discover_esp32_network_and_serial(store)
+                store.add_events(
+                    [
+                        {
+                            "category": "SYSTEM",
+                            "level": "INFO",
+                            "robot_id": "buddy-esp32s3-01",
+                            "title": "ESP32 Discovery & USB Status Check",
+                            "detail": f"COM={info.get('selected_port') or 'none'} IP={info.get('parsed', {}).get('ip', '0.0.0.0')} mDNS={info.get('mdns_ip') or 'n/a'}",
+                            "metadata": info,
+                        }
+                    ],
+                    {"last_serial_status": info.get("parsed")},
+                )
+                self._send_json(200, info)
                 return
 
             if parsed.path == "/api/esp32/last-mic.wav":
@@ -479,6 +869,92 @@ def make_handler(store: TelemetryStore):
             raw = self.rfile.read(length) if length > 0 else b"{}"
             body = json.loads(raw.decode("utf-8", "replace") or "{}")
 
+            if parsed.path == "/api/esp32/target":
+                host = str(body.get("host") or "").strip() or None
+                port = int(body.get("port")) if body.get("port") else None
+                com_port = str(body.get("com_port")) if body.get("com_port") is not None else None
+                store.set_target(esp_host=host, esp_port=port, com_port=com_port)
+                self._send_json(200, {"ok": True, "esp_host": store._esp_host, "esp_port": store._esp_port, "com_port": store._com_port})
+                return
+
+            if parsed.path == "/api/serial/command":
+                com_port = str(body.get("port") or store._com_port).strip()
+                cmd = str(body.get("command") or "").strip()
+                wait_s = float(body.get("wait_s") or 0.75)
+                res = run_serial_cli_command(com_port, cmd, wait_s=wait_s)
+                if res.get("ok"):
+                    store.set_target(com_port=com_port)
+                    parsed_st = parse_buddy_status_line(res.get("output", ""))
+                    if parsed_st:
+                        res["parsed_status"] = parsed_st
+                        if parsed_st.get("ip") and parsed_st["ip"] != "0.0.0.0":
+                            store.set_target(esp_host=parsed_st["ip"], esp_port=parsed_st.get("ws_port") or store._esp_port)
+                    store.add_events(
+                        [
+                            {
+                                "category": "SYSTEM",
+                                "level": "INFO",
+                                "robot_id": "buddy-esp32s3-01",
+                                "title": f"USB Serial ({com_port}) -> {cmd.split(' ')[0]}",
+                                "detail": (res.get("output") or "(no output)")[:220],
+                                "metadata": res,
+                            }
+                        ],
+                        {"last_serial_status": parsed_st} if parsed_st else None,
+                    )
+                    self._send_json(200, res)
+                else:
+                    store.add_events(
+                        [
+                            {
+                                "category": "SYSTEM",
+                                "level": "ERROR",
+                                "robot_id": "buddy-esp32s3-01",
+                                "title": f"USB Serial ({com_port}) Failed",
+                                "detail": str(res.get("error") or "serial error"),
+                            }
+                        ]
+                    )
+                    self._send_json(502, res)
+                return
+
+            if parsed.path == "/api/esp32/wifi":
+                com_port = str(body.get("port") or store._com_port).strip()
+                ssid = str(body.get("ssid") or "").strip()
+                psk = str(body.get("psk") or "").strip()
+                if not ssid:
+                    self._send_json(400, {"ok": False, "error": "Wi-Fi SSID is required"})
+                    return
+                res = run_serial_cli_command(com_port, f"wifi {ssid} {psk}", wait_s=1.8)
+                time.sleep(1.5)
+                st_res = run_serial_cli_command(com_port, "status", wait_s=0.8)
+                parsed_st = parse_buddy_status_line(st_res.get("output", ""))
+                if parsed_st.get("ip") and parsed_st["ip"] != "0.0.0.0":
+                    store.set_target(esp_host=parsed_st["ip"], esp_port=parsed_st.get("ws_port") or store._esp_port)
+                combined = {
+                    "ok": bool(res.get("ok")),
+                    "port": com_port,
+                    "ssid": ssid,
+                    "wifi_output": res.get("output") or res.get("error"),
+                    "status_output": st_res.get("output") or st_res.get("error"),
+                    "parsed_status": parsed_st,
+                }
+                store.add_events(
+                    [
+                        {
+                            "category": "SYSTEM",
+                            "level": "INFO" if combined["ok"] else "ERROR",
+                            "robot_id": "buddy-esp32s3-01",
+                            "title": f"Wi-Fi Provision ({ssid}) -> IP {parsed_st.get('ip', 'connecting...')}",
+                            "detail": combined["status_output"] or "",
+                            "metadata": combined,
+                        }
+                    ],
+                    {"last_serial_status": parsed_st} if parsed_st else None,
+                )
+                self._send_json(200 if combined["ok"] else 502, combined)
+                return
+
             if parsed.path == "/api/esp32/last-mic.wav":
                 wav = store._last_mic_wav
                 if not wav:
@@ -513,18 +989,56 @@ def make_handler(store: TelemetryStore):
                     res, wav = test_esp32_mic_ws(host, port, duration_s=duration_s)
                     if res["ok"]:
                         store._last_mic_wav = wav
-                    store.add_events(
-                        [
+                    stt = {"ok": False, "text": "", "confidence": 0.0, "engine": "windows-sapi"}
+                    if res["ok"] and res.get("signal_detected"):
+                        stt = transcribe_wav_bytes_sapi(wav)
+                    res["transcript"] = stt.get("text", "")
+                    res["transcript_confidence"] = stt.get("confidence", 0.0)
+                    res["stt_engine"] = stt.get("engine", "windows-sapi")
+
+                    events = [
+                        {
+                            "category": "AUDIO_MIC",
+                            "level": "INFO" if res["ok"] and res.get("audio_quality") == "clean" else "WARN",
+                            "robot_id": "buddy-esp32s3-01",
+                            "title": "Laptop Admin ESP32 Mic Test " + ("OK" if res["ok"] else "NO FRAMES"),
+                            "detail": (
+                                f"frames={res['frames']} bytes={res['pcm_bytes']} rms={res['rms']} "
+                                f"peak={res['peak_abs']} clips={res.get('clip_samples', 0)} quality={res.get('audio_quality')}"
+                            ),
+                            "metadata": res,
+                        }
+                    ]
+                    if res["ok"]:
+                        heard = res["transcript"]
+                        stt_level = "INFO" if heard else "WARN"
+                        stt_title = (
+                            f'ESP32 Mic Voice Interpreted: "{heard}"'
+                            if heard
+                            else f"ESP32 Mic No Speech Recognized ({res.get('audio_quality')})"
+                        )
+                        stt_detail = (
+                            f'text="{heard}" conf={res["transcript_confidence"]} '
+                            f'quality={res.get("audio_quality")} rms={res["rms"]} clips={res.get("clip_samples", 0)}'
+                        )
+                        events.append(
                             {
-                                "category": "AUDIO_MIC",
-                                "level": "INFO" if res["ok"] else "WARN",
+                                "category": "STT",
+                                "level": stt_level,
                                 "robot_id": "buddy-esp32s3-01",
-                                "title": "Laptop Admin ESP32 Mic Test " + ("OK" if res["ok"] else "NO FRAMES"),
-                                "detail": f"frames={res['frames']} bytes={res['pcm_bytes']} rms={res['rms']} peak={res['peak_abs']} mean={res['dc_mean']}",
-                                "metadata": res,
+                                "title": stt_title,
+                                "detail": stt_detail,
+                                "metadata": {
+                                    "transcript": heard,
+                                    "confidence": res["transcript_confidence"],
+                                    "audio_quality": res.get("audio_quality"),
+                                    "clip_samples": res.get("clip_samples", 0),
+                                    "rms": res["rms"],
+                                    "wav_url": res.get("wav_url"),
+                                },
                             }
-                        ]
-                    )
+                        )
+                    store.add_events(events)
                     self._send_json(200 if res["ok"] else 502, res)
                 except Exception as exc:
                     err = {"ok": False, "host": host, "port": port, "error": str(exc)}
@@ -546,6 +1060,7 @@ def make_handler(store: TelemetryStore):
                 host = str(body.get("host") or store._esp_host)
                 port = int(body.get("port") or store._esp_port)
                 tone = bool(body.get("tone", False))
+                store.set_target(esp_host=host, esp_port=port)
                 try:
                     res = probe_esp32_ws(host, port, play_tone=tone)
                     heap = res.get("payload", {}).get("free_heap_bytes")
@@ -580,33 +1095,77 @@ def make_handler(store: TelemetryStore):
                     self._send_json(502, err)
                 return
 
+            if parsed.path == "/api/esp32/command":
+                host = str(body.get("host") or store._esp_host)
+                port = int(body.get("port") or store._esp_port)
+                action = str(body.get("action") or "stop").strip()
+                duration_ms = int(body.get("duration_ms") if body.get("duration_ms") is not None else 800)
+                speed = float(body.get("speed") if body.get("speed") is not None else 0.7)
+                store.set_target(esp_host=host, esp_port=port)
+                try:
+                    res = send_esp32_command_ws(host, port, action, duration_ms, speed)
+                    store.add_events(
+                        [
+                            {
+                                "category": "CMD",
+                                "level": "INFO" if res["ok"] else "WARN",
+                                "robot_id": "buddy-esp32s3-01",
+                                "title": f"Admin Remote -> {action.upper()}" + (" (ACK)" if res["ok"] else " (REJECTED)"),
+                                "detail": f"duration={duration_ms}ms speed={speed:.2f} rtt={res['rtt_ms']}ms",
+                                "metadata": res,
+                            }
+                        ]
+                    )
+                    self._send_json(200 if res["ok"] else 400, res)
+                except Exception as exc:
+                    err = {"ok": False, "host": host, "port": port, "action": action, "error": str(exc)}
+                    store.add_events(
+                        [
+                            {
+                                "category": "CMD",
+                                "level": "ERROR",
+                                "robot_id": "buddy-esp32s3-01",
+                                "title": f"Admin Remote -> {action.upper()} Failed",
+                                "detail": f"host={host}:{port} err={exc}",
+                            }
+                        ]
+                    )
+                    self._send_json(502, err)
+                return
+
             self._send_json(404, {"error": "Not found"})
 
     return AdminHandler
 
 
 def main() -> None:
+    ports = list_serial_ports()
+    default_com = "COM10" if "COM10" in ports else (ports[0] if ports else "")
+
     parser = argparse.ArgumentParser(description="Buddy Mobile AI Admin Telemetry Server")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8787)
-    parser.add_argument("--esp-host", default="192.168.18.163")
+    parser.add_argument("--esp-host", default="buddy-esp32s3-01.local")
     parser.add_argument("--esp-port", type=int, default=8765)
+    parser.add_argument("--com-port", default=default_com)
     args = parser.parse_args()
 
-    store = TelemetryStore(args.esp_host, args.esp_port)
+    store = TelemetryStore(args.esp_host, args.esp_port, com_port=args.com_port)
+    lan_ips = get_laptop_lan_ips()
     store.add_events(
         [
             {
                 "category": "SYSTEM",
                 "level": "INFO",
                 "title": "Admin Telemetry Server started",
-                "detail": f"Listening on http://0.0.0.0:{args.port} (ESP32 target {args.esp_host}:{args.esp_port})",
+                "detail": f"Dashboard http://{lan_ips[0]}:{args.port} (ESP32 target {args.esp_host}:{args.esp_port}, COM={args.com_port or 'none'})",
             }
         ]
     )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(store))
-    print(f"[BuddyAdmin] Dashboard: http://localhost:{args.port}")
-    print(f"[BuddyAdmin] Phone trace endpoint: http://<laptop-lan-ip>:{args.port}/api/traces")
+    print(f"[BuddyAdmin] Local Dashboard:  http://localhost:{args.port}")
+    for ip in lan_ips:
+        print(f"[BuddyAdmin] LAN / Phone Trace: http://{ip}:{args.port}/api/traces")
     server.serve_forever()
 
 

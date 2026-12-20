@@ -32,17 +32,17 @@ enum class BuddyPlanTier(
         wireName = "memory_plus",
         displayName = "Memory Plus",
         monthlyPriceLabel = "$4.99 / mo",
-        requestsLimit = 150,
-        secondsLimit = 1800,
-        description = "Multi-device encrypted memory sync + 30 min/month Gemini Live."
+        requestsLimit = 60,
+        secondsLimit = 300,
+        description = "Multi-device encrypted memory sync + 5 min/month (60 requests) Gemini Live."
     ),
     CLOUD_PRO(
         wireName = "cloud_pro",
         displayName = "Cloud Pro",
         monthlyPriceLabel = "$14.99 / mo",
-        requestsLimit = 1000,
-        secondsLimit = 10800,
-        description = "180 min/month Gemini Live cloud voice AI + priority cloud sync."
+        requestsLimit = 2000,
+        secondsLimit = 7200,
+        description = "120 min/month (2,000 requests) Gemini Live cloud voice AI + priority cloud sync."
     );
 
     companion object {
@@ -118,12 +118,12 @@ class SubscriptionViewModel @Inject constructor(
                             subscriptionStatus = sub?.status ?: "active",
                             periodStart = sub?.currentPeriodStart?.ifBlank { usage.periodStart } ?: usage.periodStart,
                             periodEnd = sub?.currentPeriodEnd?.ifBlank { usage.periodEnd } ?: usage.periodEnd,
-                            geminiRequestsUsed = usage.geminiRequestsUsed,
-                            geminiRequestsLimit = sub?.monthlyGeminiRequestsLimit ?: usage.geminiRequestsLimit,
-                            geminiSecondsUsed = usage.geminiSecondsUsed,
-                            geminiSecondsLimit = sub?.monthlyGeminiSecondsLimit ?: usage.geminiSecondsLimit,
-                            audioInputBytes = usage.audioInputBytes,
-                            audioOutputBytes = usage.audioOutputBytes,
+                            geminiRequestsUsed = usage.totalRequests,
+                            geminiRequestsLimit = sub?.monthlyGeminiRequestsLimit ?: usage.quotaLimitRequests,
+                            geminiSecondsUsed = usage.totalDurationSeconds,
+                            geminiSecondsLimit = sub?.monthlyGeminiSecondsLimit ?: usage.quotaLimitSeconds,
+                            audioInputBytes = usage.totalAudioInputBytes,
+                            audioOutputBytes = usage.totalAudioOutputBytes,
                             quotaExceeded = usage.quotaExceeded,
                             statusMessage = null
                         )

@@ -63,7 +63,7 @@ data class BuddyConversationWindowState(
 data class BuddyRuntimePrefs(
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
     val enableWebSearchGrounding: Boolean = true,
-    val enableLaptopTraceStream: Boolean = true,
+    val enableLaptopTraceStream: Boolean = false,
     val laptopTraceUrl: String = "http://192.168.18.9:8787",
     val enableWakeWord: Boolean = true,
     val wakeWord: String = "Buddy"

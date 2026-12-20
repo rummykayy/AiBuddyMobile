@@ -107,13 +107,25 @@ class ModelManifestVerifier @Inject constructor() {
             )
         }
 
+        if (publicKeyBase64.isBlank() || manifest.signatureBase64.isBlank()) {
+            return ManifestVerificationResult.Failed(
+                VerificationFailureReason.INVALID_SIGNATURE,
+                "Missing public key or signature for ${manifest.modelId}"
+            )
+        }
+
         val valid = runCatching {
-            val keyBytes = Base64.getDecoder().decode(publicKeyBase64)
-            val sigBytes = Base64.getDecoder().decode(manifest.signatureBase64)
+            val rawOrSpkiKey = Base64.getDecoder().decode(publicKeyBase64.trim())
+            val keyBytes = if (keyAlg == "Ed25519" && rawOrSpkiKey.size == 32) {
+                ED25519_SPKI_PREFIX + rawOrSpkiKey
+            } else {
+                rawOrSpkiKey
+            }
+            val sigBytes = Base64.getDecoder().decode(manifest.signatureBase64.trim())
             val publicKey = KeyFactory.getInstance(keyAlg).generatePublic(X509EncodedKeySpec(keyBytes))
             val verifier = Signature.getInstance(sigAlg)
             verifier.initVerify(publicKey)
-            verifier.update(manifest.canonicalSigningPayload().toByteArray(Charsets.UTF_8))
+            verifier.update(manifest.effectiveSigningPayload())
             verifier.verify(sigBytes)
         }.getOrDefault(false)
 
@@ -182,6 +194,9 @@ class ModelManifestVerifier @Inject constructor() {
 
     private companion object {
         val GGUF_MAGIC = byteArrayOf('G'.code.toByte(), 'G'.code.toByte(), 'U'.code.toByte(), 'F'.code.toByte())
+        val ED25519_SPKI_PREFIX = byteArrayOf(
+            0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00
+        )
         const val GGUF_HEADER_MIN_BYTES = 8
         val SUPPORTED_GGUF_VERSIONS = 1..3
         const val IO_BUFFER_SIZE = 64 * 1024

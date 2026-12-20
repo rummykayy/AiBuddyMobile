@@ -31,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -183,9 +184,13 @@ class BuddyWebSocketClient(
 
     suspend fun sendCommandAndAwaitAck(
         command: RobotCommandPayload,
-        timeoutMs: Long = 3_000L
+        timeoutMs: Long = 3_000L,
+        expectedRobotId: String? = null
     ): Result<RobotAckPayload> {
         val cfg = activeConfig ?: return Result.failure(IllegalStateException("Not configured"))
+        if (expectedRobotId != null && cfg.robotId != expectedRobotId) {
+            return Result.failure(IllegalStateException("Selected robot is not connected"))
+        }
         val ws = activeWebSocket ?: return Result.failure(IllegalStateException("WebSocket not connected"))
 
         val msgId = UUID.randomUUID().toString()
@@ -200,7 +205,9 @@ class BuddyWebSocketClient(
         }
 
         return runCatching {
-            withTimeout(timeoutMs) { deferred.await() }
+            withTimeout(timeoutMs) { deferred.await() }.also { ack ->
+                check(ack.status == "ok") { ack.detail ?: "Robot rejected command" }
+            }
         }.also {
             pendingAcks.remove(msgId)
         }
@@ -231,6 +238,8 @@ class BuddyWebSocketClient(
             .build()
 
         activeWebSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+            private var sessionEstablished = false
+
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (activeWebSocket !== webSocket) {
                     webSocket.close(1000, "superseded")
@@ -238,16 +247,18 @@ class BuddyWebSocketClient(
                 }
                 reconnectAttempt = 0
                 lastPongOrMessageMs = System.currentTimeMillis()
-                _connectionState.value = WebSocketConnectionState.CONNECTED
-                runCatching { Log.i(TAG, "WebSocket connected to ${config.url}") }
-
                 val startPayload = ProtocolSerializer.encodePayload(
                     SessionStartPayload(
                         clientId = config.clientId,
                         authToken = config.authToken
                     )
                 )
-                webSocket.send(buildEncodedEnvelope(config, BuddyMessageTypes.SESSION_START, startPayload))
+                if (!webSocket.send(buildEncodedEnvelope(config, BuddyMessageTypes.SESSION_START, startPayload))) {
+                    webSocket.cancel()
+                    return
+                }
+                // Audio and drive observers must never enqueue ahead of session.start.
+                _connectionState.value = WebSocketConnectionState.CONNECTED
                 startHeartbeatAndAudioLoops(config, webSocket)
             }
 
@@ -255,8 +266,9 @@ class BuddyWebSocketClient(
                 if (activeWebSocket !== webSocket) return
                 lastPongOrMessageMs = System.currentTimeMillis()
                 val envelope = runCatching { ProtocolSerializer.decode(text) }
-                    .onFailure { err -> runCatching { Log.w(TAG, "Failed to decode envelope: ${err.message} raw=$text") } }
+                    .onFailure { runCatching { Log.w(TAG, "Invalid robot envelope") } }
                     .getOrNull() ?: return
+                if (envelope.robotId != config.robotId || envelope.sessionId != config.sessionId) return
                 if (!duplicateGuard.accept(envelope.messageId, envelope.sequence, allowOutOfOrderIfFreshId = true)) {
                     return
                 }
@@ -269,6 +281,16 @@ class BuddyWebSocketClient(
                     }
                 }
                 _inboundMessages.tryEmit(envelope)
+                if (envelope.type == BuddyMessageTypes.ROBOT_STATUS) sessionEstablished = true
+                // Recover an expired session once. Never loop on rejected credentials
+                // or replay commands or audio from the old connection.
+                if (sessionEstablished && envelope.type == BuddyMessageTypes.ROBOT_ERROR &&
+                    envelope.payload["code"] == JsonPrimitive("UNAUTHORIZED") &&
+                    envelope.payload["message"] == JsonPrimitive("Start a session first")
+                ) {
+                    handleSocketLoss(config, webSocket)
+                    webSocket.cancel()
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {

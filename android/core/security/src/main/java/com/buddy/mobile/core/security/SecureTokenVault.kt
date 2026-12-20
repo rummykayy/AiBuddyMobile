@@ -124,6 +124,9 @@ interface TokenVault {
     fun getRobotSecret(accountId: String, robotId: String): String?
     fun removeRobotSecret(accountId: String, robotId: String)
 
+    fun saveCloudRobotId(accountId: String, robotUid: String, cloudRobotId: String) {}
+    fun getCloudRobotId(accountId: String, robotUid: String): String? = null
+
     fun saveCloudAiSessionToken(accountId: String, token: String, expiresAtEpochMs: Long)
     fun getCloudAiSessionToken(accountId: String, nowEpochMs: Long = System.currentTimeMillis()): String?
 
@@ -198,6 +201,21 @@ class SecureTokenVault @Inject constructor(
     override fun removeRobotSecret(accountId: String, robotId: String) {
         if (accountId.isBlank() || robotId.isBlank()) return
         store.remove(robotSecretKey(accountId, robotId))
+        store.remove(cloudRobotIdKey(accountId, robotId))
+    }
+
+    @Synchronized
+    override fun saveCloudRobotId(accountId: String, robotUid: String, cloudRobotId: String) {
+        require(accountId.isNotBlank()) { "accountId must not be blank" }
+        require(robotUid.isNotBlank()) { "robotUid must not be blank" }
+        require(cloudRobotId.isNotBlank()) { "cloudRobotId must not be blank" }
+        store.putString(cloudRobotIdKey(accountId, robotUid), cloudRobotId)
+    }
+
+    @Synchronized
+    override fun getCloudRobotId(accountId: String, robotUid: String): String? {
+        if (accountId.isBlank() || robotUid.isBlank()) return null
+        return store.getString(cloudRobotIdKey(accountId, robotUid))
     }
 
     @Synchronized
@@ -241,6 +259,9 @@ class SecureTokenVault @Inject constructor(
 
     private fun robotSecretKey(accountId: String, robotId: String): String =
         "robot_secret_${accountId}_$robotId"
+
+    private fun cloudRobotIdKey(accountId: String, robotUid: String): String =
+        "cloud_robot_id_${accountId}_$robotUid"
 
     private fun cloudAiTokenKey(accountId: String): String =
         "cloud_ai_token_$accountId"

@@ -171,4 +171,45 @@ class ModelManifestVerifierAndActivationTest {
         assertTrue(rolledBack.isSuccess)
         assertEquals("qwen-v1", activationManager.state.value.activeSlot?.manifest?.modelId)
     }
+
+    @Test
+    fun `verifies raw 32-byte Ed25519 public key and canonical JSON manifest from backend`() {
+        val ggufFile = createDummyGgufFile("backend-qwen.gguf")
+        val sha = verifier.computeSha256Hex(ggufFile)
+        val edKeys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val spki = edKeys.public.encoded
+        val raw32 = spki.copyOfRange(spki.size - 32, spki.size)
+        val rawPubB64 = Base64.getEncoder().encodeToString(raw32)
+
+        val canonicalJson = """{"format":"gguf","max_context_tokens":2048,"model_id":"qwen2.5-1.5b-instruct-q4_k_m","ram_tier_gb":6,"sha256":"$sha","size_bytes":${ggufFile.length()},"version":"1.0.0"}"""
+        val signer = Signature.getInstance("Ed25519")
+        signer.initSign(edKeys.private)
+        signer.update(canonicalJson.toByteArray(Charsets.UTF_8))
+        val sigB64 = Base64.getEncoder().encodeToString(signer.sign())
+
+        val manifest = ModelManifest(
+            modelId = "qwen2.5-1.5b-instruct-q4_k_m",
+            displayName = "Qwen 2.5 1.5B",
+            family = "Qwen",
+            parameterSizeB = 1.5,
+            quantization = "Q4_K_M",
+            fileName = ggufFile.name,
+            fileSizeBytes = ggufFile.length(),
+            sha256 = sha,
+            downloadUrl = "/api/v1/models/qwen2.5-1.5b-instruct-q4_k_m/download-url",
+            minRamMb = 6144,
+            recommendedContextSize = 2048,
+            maxContextCap = 2048,
+            licenseId = "Apache-2.0",
+            commercialAllowed = true,
+            signatureAlgorithm = "Ed25519",
+            signatureBase64 = sigB64,
+            keyId = "buddy-model-key-v1",
+            version = "1.0.0",
+            publicKeyBase64 = rawPubB64,
+            canonicalManifest = canonicalJson
+        )
+        val res = verifier.verify(manifest, ggufFile, rawPubB64)
+        assertTrue(res is ManifestVerificationResult.Verified)
+    }
 }

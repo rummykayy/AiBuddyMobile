@@ -6,6 +6,59 @@ import org.junit.Before
 import org.junit.Test
 
 class WakeWordCoordinatorTest {
+    @Test
+    fun repeatedGreetingsAreOneWakeAndKeepAnyQuestion() {
+        assertEquals(WakeWordDecision.WakeOnly("Yes, go ahead."),
+            WakeWordCoordinator.evaluateTranscript("Hi Buddy, badi", nowMs = 1000))
+        assertEquals(WakeWordDecision.RouteToAi("what time is it", true),
+            WakeWordCoordinator.evaluateTranscript("Buddy hey buddy what time is it", nowMs = 3000))
+    }
+
+    @Test
+    fun startedInTimeSurvivesRecognitionDelayAndRenewsEachTurn() {
+        WakeWordCoordinator.evaluateTranscript("Hi Buddy", nowMs = 1000)
+        WakeWordCoordinator.refreshConversationWindowIfActive(nowMs = 3000)
+        WakeWordCoordinator.expireIfIdle(9000)
+        val follow = WakeWordCoordinator.evaluateTranscript("what is two plus two",
+            nowMs = 11500, speechStartedAtMs = 8900)
+        assertEquals(WakeWordDecision.RouteToAi("what is two plus two", false), follow)
+        WakeWordCoordinator.refreshConversationWindowIfActive(nowMs = 13500)
+        val next = WakeWordCoordinator.evaluateTranscript("and plus one",
+            nowMs = 20000, speechStartedAtMs = 18500)
+        assertEquals(WakeWordDecision.RouteToAi("and plus one", false), next)
+        WakeWordCoordinator.expireIfIdle(40000)
+        assertEquals(WakeWordDecision.IgnoreAmbient, WakeWordCoordinator.evaluateTranscript(
+            "background", nowMs = 41000, speechStartedAtMs = 40000))
+    }
+
+    @Test
+    fun explicitStandbyRejectsPendingFollowUp() {
+        WakeWordCoordinator.activateConversationWindow(nowMs = 1000)
+        WakeWordCoordinator.disarmToWakeWord(nowMs = 3000)
+        assertEquals(WakeWordDecision.IgnoreAmbient, WakeWordCoordinator.evaluateTranscript(
+            "late result", nowMs = 4000, speechStartedAtMs = 2000))
+    }
+
+    @Test
+    fun timerExpiresWithoutSpeechAndOldTimerCannotEndFollowUp() {
+        WakeWordCoordinator.evaluateTranscript("Hey Buddy", nowMs = 1000)
+        WakeWordCoordinator.evaluateTranscript("how are you", nowMs = 6000)
+        WakeWordCoordinator.expireIfIdle(15000)
+        assertTrue(WakeWordCoordinator.isConversationActive(15000))
+        WakeWordCoordinator.expireIfIdle(26000)
+        assertEquals(BuddyConversationPhase.IDLE_WAKE_ARMED, BuddyRuntimeConfig.conversationWindow.value.phase)
+        assertEquals(WakeWordDecision.IgnoreAmbient, WakeWordCoordinator.evaluateTranscript("one more", nowMs = 30000))
+        assertTrue(WakeWordCoordinator.evaluateTranscript("Buddy", nowMs = 31000) is WakeWordDecision.WakeOnly)
+    }
+
+    @Test
+    fun similarNamesDoNotWakeAndThanksBuddyEndsTheTurn() {
+        for (word in listOf("body", "Bobby", "Paddy", "birdie")) {
+            assertEquals(WakeWordDecision.IgnoreAmbient, WakeWordCoordinator.evaluateTranscript(word, nowMs = 1000))
+        }
+        WakeWordCoordinator.evaluateTranscript("Buddy", nowMs = 2000)
+        assertTrue(WakeWordCoordinator.evaluateTranscript("Thanks Buddy!", nowMs = 3000) is WakeWordDecision.EndConversation)
+    }
 
     @Before
     fun setUp() {
@@ -25,7 +78,7 @@ class WakeWordCoordinatorTest {
         assertEquals(WakeWordDecision.IgnoreAmbient, ignored)
 
         val wakeOnly = WakeWordCoordinator.evaluateTranscript("Hey Buddy", nowMs = 2_000L)
-        assertTrue(wakeOnly is WakeWordDecision.WakeOnly)
+        assertEquals(WakeWordDecision.WakeOnly("Yes, go ahead."), wakeOnly)
         assertTrue(WakeWordCoordinator.isConversationActive(nowMs = 2_500L))
     }
 
@@ -42,7 +95,7 @@ class WakeWordCoordinatorTest {
 
         val followUp = WakeWordCoordinator.evaluateTranscript(
             "and what about the weather in Chennai",
-            nowMs = 20_000L
+            nowMs = 15_000L
         )
         assertEquals(
             WakeWordDecision.RouteToAi(
@@ -52,10 +105,10 @@ class WakeWordCoordinatorTest {
             followUp
         )
 
-        // Window expires after 45 seconds of inactivity
+        // Window expires after 20 seconds of inactivity (refreshed at 15_000L -> expires at 35_000L)
         val afterExpiry = WakeWordCoordinator.evaluateTranscript(
             "random background noise",
-            nowMs = 70_000L
+            nowMs = 35_000L
         )
         assertEquals(WakeWordDecision.IgnoreAmbient, afterExpiry)
     }

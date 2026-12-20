@@ -1,17 +1,139 @@
 package com.buddy.mobile.ai
 
+import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+enum class BuddyThemeMode(val label: String) {
+    DARK("Dark"),
+    LIGHT("Light"),
+    SYSTEM("System")
+}
+
+enum class BuddyAccentPalette(
+    val label: String,
+    val darkPrimary: Color,
+    val darkOnPrimary: Color,
+    val darkPrimaryContainer: Color,
+    val darkOnPrimaryContainer: Color,
+    val darkSecondary: Color,
+    val lightPrimary: Color,
+    val lightOnPrimary: Color,
+    val lightPrimaryContainer: Color,
+    val lightOnPrimaryContainer: Color,
+    val lightSecondary: Color
+) {
+    CYAN(
+        label = "Cyber Cyan",
+        darkPrimary = Color(0xFF00D4FF),
+        darkOnPrimary = Color(0xFF002633),
+        darkPrimaryContainer = Color(0xFF063B52),
+        darkOnPrimaryContainer = Color(0xFFB8F3FF),
+        darkSecondary = Color(0xFFA78BFA),
+        lightPrimary = Color(0xFF0284C7),
+        lightOnPrimary = Color.White,
+        lightPrimaryContainer = Color(0xFFE0F2FE),
+        lightOnPrimaryContainer = Color(0xFF0C4A6E),
+        lightSecondary = Color(0xFF7C3AED)
+    ),
+    VIOLET(
+        label = "Nebula Violet",
+        darkPrimary = Color(0xFFA78BFA),
+        darkOnPrimary = Color(0xFF21104C),
+        darkPrimaryContainer = Color(0xFF332063),
+        darkOnPrimaryContainer = Color(0xFFEDE9FE),
+        darkSecondary = Color(0xFF38BDF8),
+        lightPrimary = Color(0xFF6D28D9),
+        lightOnPrimary = Color.White,
+        lightPrimaryContainer = Color(0xFFEDE9FE),
+        lightOnPrimaryContainer = Color(0xFF3B0764),
+        lightSecondary = Color(0xFF0284C7)
+    ),
+    EMERALD(
+        label = "Emerald Lab",
+        darkPrimary = Color(0xFF34D399),
+        darkOnPrimary = Color(0xFF022C22),
+        darkPrimaryContainer = Color(0xFF064E3B),
+        darkOnPrimaryContainer = Color(0xFFD1FAE5),
+        darkSecondary = Color(0xFF22D3EE),
+        lightPrimary = Color(0xFF059669),
+        lightOnPrimary = Color.White,
+        lightPrimaryContainer = Color(0xFFD1FAE5),
+        lightOnPrimaryContainer = Color(0xFF064E3B),
+        lightSecondary = Color(0xFF0891B2)
+    ),
+    AMBER(
+        label = "Solar Amber",
+        darkPrimary = Color(0xFFFBBF24),
+        darkOnPrimary = Color(0xFF3B2200),
+        darkPrimaryContainer = Color(0xFF4A2B04),
+        darkOnPrimaryContainer = Color(0xFFFEF3C7),
+        darkSecondary = Color(0xFFFB7185),
+        lightPrimary = Color(0xFFD97706),
+        lightOnPrimary = Color.White,
+        lightPrimaryContainer = Color(0xFFFEF3C7),
+        lightOnPrimaryContainer = Color(0xFF78350F),
+        lightSecondary = Color(0xFFE11D48)
+    )
+}
+
+@Immutable
+data class BuddyAppearanceState(
+    val mode: BuddyThemeMode = BuddyThemeMode.DARK,
+    val accent: BuddyAccentPalette = BuddyAccentPalette.CYAN,
+    val onModeChange: (BuddyThemeMode) -> Unit = {},
+    val onAccentChange: (BuddyAccentPalette) -> Unit = {}
+)
+
+val LocalBuddyAppearance = staticCompositionLocalOf { BuddyAppearanceState() }
+
+class BuddyThemePreferences(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadMode(): BuddyThemeMode {
+        val raw = prefs.getString(KEY_MODE, BuddyThemeMode.DARK.name)
+        return BuddyThemeMode.entries.firstOrNull { it.name == raw } ?: BuddyThemeMode.DARK
+    }
+
+    fun saveMode(mode: BuddyThemeMode) {
+        prefs.edit().putString(KEY_MODE, mode.name).apply()
+    }
+
+    fun loadAccent(): BuddyAccentPalette {
+        val raw = prefs.getString(KEY_ACCENT, BuddyAccentPalette.CYAN.name)
+        return BuddyAccentPalette.entries.firstOrNull { it.name == raw } ?: BuddyAccentPalette.CYAN
+    }
+
+    fun saveAccent(accent: BuddyAccentPalette) {
+        prefs.edit().putString(KEY_ACCENT, accent.name).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "buddy_appearance_prefs"
+        private const val KEY_MODE = "theme_mode"
+        private const val KEY_ACCENT = "accent_palette"
+    }
+}
 
 object BuddyPalette {
     val MidnightBg = Color(0xFF0A0F1C)
@@ -32,14 +154,14 @@ object BuddyPalette {
     val BorderSlate = Color(0xFF28354E)
 }
 
-private val BuddyDarkColorScheme = darkColorScheme(
-    primary = BuddyPalette.ElectricCyan,
-    onPrimary = Color(0xFF002633),
-    primaryContainer = BuddyPalette.DeepCyanContainer,
-    onPrimaryContainer = Color(0xFFB3F2FF),
-    secondary = BuddyPalette.CloudViolet,
-    onSecondary = Color(0xFF1E1044),
-    secondaryContainer = BuddyPalette.DeepVioletContainer,
+private fun buildDarkColorScheme(accent: BuddyAccentPalette): ColorScheme = darkColorScheme(
+    primary = accent.darkPrimary,
+    onPrimary = accent.darkOnPrimary,
+    primaryContainer = accent.darkPrimaryContainer,
+    onPrimaryContainer = accent.darkOnPrimaryContainer,
+    secondary = accent.darkSecondary,
+    onSecondary = Color(0xFF1A103D),
+    secondaryContainer = Color(0xFF2D2152),
     onSecondaryContainer = Color(0xFFEDE9FE),
     tertiary = BuddyPalette.EmeraldReady,
     onTertiary = Color(0xFF022C22),
@@ -64,12 +186,12 @@ private val BuddyDarkColorScheme = darkColorScheme(
     outlineVariant = BuddyPalette.BorderSlate
 )
 
-private val BuddyLightColorScheme = lightColorScheme(
-    primary = Color(0xFF007799),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFD6F5FF),
-    onPrimaryContainer = Color(0xFF002633),
-    secondary = Color(0xFF6D28D9),
+private fun buildLightColorScheme(accent: BuddyAccentPalette): ColorScheme = lightColorScheme(
+    primary = accent.lightPrimary,
+    onPrimary = accent.lightOnPrimary,
+    primaryContainer = accent.lightPrimaryContainer,
+    onPrimaryContainer = accent.lightOnPrimaryContainer,
+    secondary = accent.lightSecondary,
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFEDE9FE),
     onSecondaryContainer = Color(0xFF2E1065),
@@ -81,22 +203,58 @@ private val BuddyLightColorScheme = lightColorScheme(
     onError = Color.White,
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF7F1D1D),
-    background = Color(0xFFF8FAFC),
+    background = Color(0xFFF1F5F9),
     onBackground = Color(0xFF0F172A),
     surface = Color.White,
     onSurface = Color(0xFF0F172A),
     surfaceVariant = Color(0xFFE2E8F0),
     onSurfaceVariant = Color(0xFF475569),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFF1F5F9),
+    surfaceContainerHighest = Color(0xFFE2E8F0),
     outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFFE2E8F0)
+    outlineVariant = Color(0xFFDCE4EE)
 )
+
+@Composable
+private fun animateColorScheme(target: ColorScheme): ColorScheme {
+    val spec = remember { tween<Color>(durationMillis = 280) }
+    val primary by animateColorAsState(target.primary, spec, label = "primary")
+    val onPrimary by animateColorAsState(target.onPrimary, spec, label = "onPrimary")
+    val primaryContainer by animateColorAsState(target.primaryContainer, spec, label = "primaryContainer")
+    val onPrimaryContainer by animateColorAsState(target.onPrimaryContainer, spec, label = "onPrimaryContainer")
+    val secondary by animateColorAsState(target.secondary, spec, label = "secondary")
+    val background by animateColorAsState(target.background, spec, label = "background")
+    val onBackground by animateColorAsState(target.onBackground, spec, label = "onBackground")
+    val surface by animateColorAsState(target.surface, spec, label = "surface")
+    val onSurface by animateColorAsState(target.onSurface, spec, label = "onSurface")
+    val surfaceVariant by animateColorAsState(target.surfaceVariant, spec, label = "surfaceVariant")
+    val onSurfaceVariant by animateColorAsState(target.onSurfaceVariant, spec, label = "onSurfaceVariant")
+    val outlineVariant by animateColorAsState(target.outlineVariant, spec, label = "outlineVariant")
+    return target.copy(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = primaryContainer,
+        onPrimaryContainer = onPrimaryContainer,
+        secondary = secondary,
+        background = background,
+        onBackground = onBackground,
+        surface = surface,
+        onSurface = onSurface,
+        surfaceVariant = surfaceVariant,
+        onSurfaceVariant = onSurfaceVariant,
+        outlineVariant = outlineVariant
+    )
+}
 
 val BuddyTypography = Typography(
     headlineSmall = TextStyle(
         fontSize = 24.sp,
         lineHeight = 30.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.2).sp
+        letterSpacing = (-0.3).sp
     ),
     titleMedium = TextStyle(
         fontSize = 17.sp,
@@ -140,23 +298,44 @@ val BuddyTypography = Typography(
 )
 
 val BuddyShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
+fun resolveIsDarkTheme(mode: BuddyThemeMode): Boolean = when (mode) {
+    BuddyThemeMode.DARK -> true
+    BuddyThemeMode.LIGHT -> false
+    BuddyThemeMode.SYSTEM -> isSystemInDarkTheme()
+}
+
+@Composable
 fun BuddyTheme(
     darkTheme: Boolean = true,
+    accentPalette: BuddyAccentPalette = BuddyAccentPalette.CYAN,
+    appearanceState: BuddyAppearanceState? = null,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) BuddyDarkColorScheme else BuddyLightColorScheme
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = BuddyTypography,
-        shapes = BuddyShapes,
-        content = content
+    val targetScheme = if (darkTheme) {
+        buildDarkColorScheme(accentPalette)
+    } else {
+        buildLightColorScheme(accentPalette)
+    }
+    val animatedScheme = animateColorScheme(targetScheme)
+    val state = appearanceState ?: BuddyAppearanceState(
+        mode = if (darkTheme) BuddyThemeMode.DARK else BuddyThemeMode.LIGHT,
+        accent = accentPalette
     )
+
+    CompositionLocalProvider(LocalBuddyAppearance provides state) {
+        MaterialTheme(
+            colorScheme = animatedScheme,
+            typography = BuddyTypography,
+            shapes = BuddyShapes,
+            content = content
+        )
+    }
 }

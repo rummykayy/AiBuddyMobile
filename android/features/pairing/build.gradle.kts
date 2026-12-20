@@ -41,6 +41,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(project(":core:common"))
+    implementation(project(":core:network"))
+    implementation(project(":core:security"))
     implementation(project(":robot-connectivity:ble"))
     implementation(project(":robot-connectivity:wifi"))
     implementation(project(":robot-connectivity:websocket"))

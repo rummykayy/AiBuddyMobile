@@ -80,7 +80,9 @@ data class ModelManifest(
     @SerialName("signature_base64") val signatureBase64: String,
     @SerialName("key_id") val keyId: String,
     val version: String,
-    @SerialName("benchmark_baseline_tok_per_sec") val benchmarkBaselineTokPerSec: Double = 0.0
+    @SerialName("benchmark_baseline_tok_per_sec") val benchmarkBaselineTokPerSec: Double = 0.0,
+    @SerialName("public_key_b64") val publicKeyBase64: String? = null,
+    @SerialName("canonical_manifest") val canonicalManifest: String? = null
 ) {
     /**
      * Deterministic canonical representation covered by the manifest signature.
@@ -95,6 +97,10 @@ data class ModelManifest(
             licenseId,
             commercialAllowed.toString()
         ).joinToString("|")
+
+    fun effectiveSigningPayload(): ByteArray =
+        (canonicalManifest?.takeIf { it.isNotBlank() } ?: canonicalSigningPayload())
+            .toByteArray(Charsets.UTF_8)
 }
 
 @Serializable

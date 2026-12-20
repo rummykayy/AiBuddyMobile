@@ -4,7 +4,7 @@
 **Applies To:** Buddy Mobile AI (`com.buddy.mobile.ai`)
 
 ## 1. Overview
-Buddy Mobile AI is a companion application for ESP32-S3 Mini Buddy robots. The app is designed around **local-first AI processing**: on-device Qwen GGUF models run locally on your smartphone via `llama.cpp`, and continuous microphone audio is **never** uploaded to cloud servers by default.
+Buddy Mobile AI is a companion application for ESP32-S3-N16R8 Buddy robots. The app is designed around **local-first AI processing**: on-device Qwen GGUF models run locally on your smartphone via `llama.cpp`, and continuous microphone audio is **never** uploaded to cloud servers by default.
 
 ## 2. Information We Process
 
@@ -25,7 +25,7 @@ If you create a Buddy Cloud account to enable cross-device memory sync or Gemini
 - Raw microphone audio is **not** stored as memory items and is **not** streamed to cloud AI unless you explicitly grant consent and activate a cloud session.
 
 ### 2.4 Bluetooth & Local Network Data
-- `BLUETOOTH_SCAN` (with `neverForLocation`) and `BLUETOOTH_CONNECT` (or legacy API 29–30 Bluetooth/Location permissions) are used strictly to discover, authenticate, and provision Wi-Fi credentials to your physical Buddy ESP32-S3 Mini robot.
+- `BLUETOOTH_SCAN` (with `neverForLocation`) and `BLUETOOTH_CONNECT` (or legacy API 29–30 Bluetooth/Location permissions) are used strictly to discover, authenticate, and provision Wi-Fi credentials to your physical Buddy ESP32-S3-N16R8 robot.
 - `ACCESS_WIFI_STATE` / `CHANGE_WIFI_STATE` are used for local mDNS (`_buddy-robot._tcp.`) discovery and LAN WebSocket connectivity.
 
 ## 3. Data Retention & User Deletion Rights

@@ -6,6 +6,7 @@ import com.buddy.mobile.core.common.BuddyTraceBus
 import com.buddy.mobile.core.common.TraceCategory
 import com.buddy.mobile.core.common.TraceLevel
 import com.buddy.mobile.feature.models.ModelsGateway
+import com.buddy.mobile.feature.settings.SettingsRepository
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,17 +34,28 @@ class BuddyApplication : Application() {
     @Inject
     lateinit var modelsGateway: ModelsGateway
 
+    @Inject
+    lateinit var settingsRepository: SettingsRepository
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
         registerComponentCallbacks(modelSelector)
-        traceStreamer.start()
+        if (BuildConfig.DEBUG) {
+            settingsRepository.update {
+                it.copy(
+                    enableLaptopTraceStream = true,
+                    allowDevPlaintextWs = true
+                )
+            }
+            traceStreamer.start()
+        }
         robotAudioBridge.start()
         BuddyTraceBus.record(
             category = TraceCategory.SYSTEM,
             title = "Buddy Mobile AI initialized",
-            detail = "Audio bridge & telemetry trace streamer started"
+            detail = "Audio bridge started (debugTrace=${BuildConfig.DEBUG})"
         )
         autoActivateInstalledModel()
     }

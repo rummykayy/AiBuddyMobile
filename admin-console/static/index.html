@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Buddy AI — ESP32 & Mobile Telemetry Admin Console</title>
+  <title>Buddy AI — ESP32-S3-N16R8 Car &amp; Mobile Admin Cockpit</title>
   <style>
     :root {
-      --bg: #070b14;
-      --surface: #0f172a;
-      --surface-2: #17233b;
-      --border: #253451;
+      --bg: #060a13;
+      --surface: #0e1628;
+      --surface-2: #16223a;
+      --surface-3: #1e2d4a;
+      --border: #253655;
       --text: #f1f5f9;
       --muted: #94a3b8;
       --cyan: #00d4ff;
@@ -21,7 +22,10 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      background: radial-gradient(circle at top right, #10203a 0%, var(--bg) 55%);
+      background:
+        radial-gradient(circle at 85% 0%, rgba(0, 212, 255, 0.12) 0%, transparent 45%),
+        radial-gradient(circle at 10% 20%, rgba(167, 139, 250, 0.08) 0%, transparent 45%),
+        var(--bg);
       color: var(--text);
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       min-height: 100vh;
@@ -29,11 +33,11 @@
     header {
       position: sticky;
       top: 0;
-      z-index: 10;
-      backdrop-filter: blur(10px);
-      background: rgba(7, 11, 20, 0.9);
+      z-index: 20;
+      backdrop-filter: blur(12px);
+      background: rgba(6, 10, 19, 0.9);
       border-bottom: 1px solid var(--border);
-      padding: 14px 20px;
+      padding: 12px 22px;
       display: flex;
       flex-wrap: wrap;
       gap: 12px;
@@ -42,94 +46,254 @@
     }
     .brand { display: flex; align-items: center; gap: 12px; }
     .dot {
-      width: 11px; height: 11px; border-radius: 50%;
+      width: 12px; height: 12px; border-radius: 50%;
       background: var(--emerald);
-      box-shadow: 0 0 12px var(--emerald);
+      box-shadow: 0 0 14px var(--emerald);
+      flex-shrink: 0;
     }
-    .dot.offline { background: var(--crimson); box-shadow: 0 0 10px var(--crimson); }
-    h1 { font-size: 18px; margin: 0; letter-spacing: -0.2px; }
-    .sub { font-size: 12px; color: var(--cyan); }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    input, button {
+    .dot.offline { background: var(--crimson); box-shadow: 0 0 12px var(--crimson); }
+    h1 { font-size: 17px; margin: 0; letter-spacing: -0.25px; }
+    .sub { font-size: 11.5px; color: var(--cyan); margin-top: 2px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+    input, button, select {
       font: inherit;
-      border-radius: 8px;
+      border-radius: 9px;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
-      padding: 7px 11px;
-      font-size: 13px;
+      padding: 6px 10px;
+      font-size: 12.5px;
     }
-    button { cursor: pointer; font-weight: 600; transition: 0.15s; }
-    button:hover { border-color: var(--cyan); }
-    button.primary { background: #07445e; border-color: var(--cyan); color: #d6f5ff; }
-    button.accent { background: #064e3b; border-color: var(--emerald); color: #d1fae5; }
-    button.danger { background: #451014; border-color: var(--crimson); color: #fee2e2; }
-    main { max-width: 1440px; margin: 0 auto; padding: 18px 20px 40px; display: grid; gap: 16px; }
-    .kpis {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 12px;
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      transition: all 0.14s ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
     }
-    .kpi {
-      background: var(--surface);
+    button:hover { border-color: var(--cyan); transform: translateY(-1px); }
+    button:active { transform: translateY(0); }
+    button.primary { background: linear-gradient(180deg, #095270, #063b52); border-color: var(--cyan); color: #e0f9ff; }
+    button.accent { background: linear-gradient(180deg, #075e46, #064e3b); border-color: var(--emerald); color: #d1fae5; }
+    button.warn { background: linear-gradient(180deg, #4d3508, #3b2806); border-color: var(--amber); color: #fef3c7; }
+    button.danger { background: linear-gradient(180deg, #69171d, #451014); border-color: var(--crimson); color: #fee2e2; }
+    button.violet { background: linear-gradient(180deg, #3c2670, #28194c); border-color: var(--violet); color: #ede9fe; }
+
+    main { max-width: 1560px; margin: 0 auto; padding: 16px 22px 44px; display: grid; gap: 15px; }
+
+    .banner-bar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+      background: rgba(14, 22, 40, 0.85);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 13px 15px;
+      padding: 9px 14px;
+      font-size: 12px;
     }
-    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
-    .kpi-val { font-size: 17px; font-weight: 700; margin-top: 5px; word-break: break-word; }
-    .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .mono-pill {
+      font-family: ui-monospace, Consolas, monospace;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 3px 9px;
+      border-radius: 7px;
+      color: var(--cyan);
+    }
+
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 11px;
+    }
+    .kpi {
+      background: linear-gradient(180deg, rgba(22, 34, 58, 0.65), var(--surface));
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 15px;
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0; height: 2px;
+      background: linear-gradient(90deg, var(--cyan), transparent);
+      opacity: 0.7;
+    }
+    .kpi-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.65px; color: var(--muted); font-weight: 600; }
+    .kpi-val { font-size: 16px; font-weight: 700; margin-top: 5px; word-break: break-word; }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+
+    .cockpit-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.15fr 1.1fr;
+      gap: 14px;
+    }
+    @media (max-width: 1220px) { .cockpit-grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card-hdr {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--cyan);
+      gap: 8px;
+    }
+    .status-pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .status-pill.ok { background: rgba(16, 185, 129, 0.16); border-color: var(--emerald); color: #6ee7b7; }
+    .status-pill.warn { background: rgba(245, 158, 11, 0.16); border-color: var(--amber); color: #fde68a; }
+    .status-pill.err { background: rgba(239, 68, 68, 0.16); border-color: var(--crimson); color: #fca5a5; }
+
+    /* Car D-Pad Remote */
+    .dpad-wrap {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      align-items: center;
+    }
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 62px);
+      grid-template-rows: repeat(3, 44px);
+      gap: 6px;
+      justify-content: center;
+    }
+    .dpad button {
+      width: 100%;
+      height: 100%;
+      font-size: 12px;
+      border-radius: 10px;
+      padding: 0;
+    }
+    .dpad .stop-btn {
+      background: linear-gradient(180deg, #dc2626, #991b1b);
+      border-color: #f87171;
+      color: white;
+      font-weight: 800;
+      box-shadow: 0 0 14px rgba(239, 68, 68, 0.35);
+    }
+    .dpad-side {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 122px;
+    }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .slider-row input[type=range] { flex: 1; min-width: 75px; accent-color: var(--cyan); padding: 0; }
+
+    .inline-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .inline-form input { flex: 1; min-width: 110px; }
+
+    /* Hardware Pinout Grid */
+    .hw-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+    .hw-item {
+      background: var(--surface-2);
+      border: 1px solid rgba(37, 54, 85, 0.85);
+      border-radius: 10px;
+      padding: 7px 9px;
+      font-size: 11.5px;
+    }
+    .hw-title { font-weight: 700; color: var(--text); display: flex; justify-content: space-between; align-items: center; }
+    .hw-pins { color: var(--cyan); font-family: ui-monospace, Consolas, monospace; font-size: 10.8px; margin-top: 2px; }
+    .hw-note { color: var(--muted); font-size: 10.5px; margin-top: 2px; }
+
+    .meter-bar {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--emerald), var(--cyan), var(--amber));
+      transition: width 0.25s ease;
+    }
+
     .filters {
       display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
       background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px;
     }
     .chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .chip {
-      padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      padding: 5px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
       border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); cursor: pointer;
     }
     .chip.active { background: #07445e; border-color: var(--cyan); color: #d6f5ff; }
+
     .grid {
       display: grid;
-      grid-template-columns: 1.8fr 1fr;
-      gap: 16px;
+      grid-template-columns: 1.7fr 1fr;
+      gap: 15px;
     }
-    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
     .panel {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 14px;
       overflow: hidden;
       display: flex;
       flex-direction: column;
-      min-height: 460px;
+      min-height: 430px;
     }
     .panel-hdr {
-      padding: 11px 14px;
+      padding: 11px 15px;
       border-bottom: 1px solid var(--border);
       display: flex;
       justify-content: space-between;
       align-items: center;
       font-size: 13px;
-      font-weight: 600;
+      font-weight: 700;
       color: var(--cyan);
     }
     .trace-list {
       overflow-y: auto;
-      max-height: 620px;
+      max-height: 540px;
       font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
       font-size: 12px;
     }
     .trace-row {
       display: grid;
-      grid-template-columns: 88px 86px 64px 1fr;
+      grid-template-columns: 88px 88px 60px 1fr;
       gap: 8px;
-      padding: 9px 12px;
-      border-bottom: 1px solid rgba(37, 52, 81, 0.5);
+      padding: 9px 13px;
+      border-bottom: 1px solid rgba(37, 54, 85, 0.45);
       cursor: pointer;
       align-items: start;
     }
-    .trace-row:hover, .trace-row.selected { background: rgba(0, 212, 255, 0.08); }
+    .trace-row:hover, .trace-row.selected { background: rgba(0, 212, 255, 0.09); }
     .badge {
       display: inline-block; padding: 2px 7px; border-radius: 999px;
       font-size: 10px; font-weight: 700; text-align: center;
@@ -141,7 +305,7 @@
     .cat-STT { background: #3b2f0b; color: #fde68a; }
     .cat-TTS { background: #31215e; color: #c4b5fd; }
     .cat-AI_WEB { background: #0f3f4c; color: #5eead4; }
-    .cat-CMD { background: #3f1d2b; color: #fda4af; }
+    .cat-CMD { background: #4c1d2e; color: #fda4af; }
     .cat-SYSTEM { background: #1e293b; color: #cbd5e1; }
     .lvl-INFO { color: var(--emerald); }
     .lvl-WARN { color: var(--amber); font-weight: 700; }
@@ -156,7 +320,15 @@
       line-height: 1.5;
       color: #cbd5e1;
       overflow-y: auto;
-      max-height: 620px;
+      max-height: 540px;
+    }
+    kbd {
+      background: var(--surface-3);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1px 5px;
+      font-size: 10.5px;
+      color: var(--cyan);
     }
   </style>
 </head>
@@ -165,16 +337,17 @@
     <div class="brand">
       <div id="connDot" class="dot"></div>
       <div>
-        <h1>Buddy AI — ESP32-S3 & Phone Trace Console</h1>
-        <div class="sub">Real-time transactions, Audio/STT/TTS spans, Web Grounding & Hardware Diagnostics</div>
+        <h1>Buddy AI — ESP32-S3-N16R8 Cockpit</h1>
+        <div class="sub">16MB Flash • 8MB OPI PSRAM • Dual-Slot OTA • 100 kHz HW I2C Cozmo OLED • 16 kHz PCM16/Opus • KV-Reuse Qwen / Gemini Live</div>
       </div>
     </div>
     <div class="toolbar">
-      <input id="espHost" value="192.168.18.163" size="14" title="ESP32 IP" />
-      <input id="espPort" value="8765" size="5" title="ESP32 Port" />
-      <button class="primary" onclick="probeEsp32(false)">Probe ESP32 WS</button>
-      <button class="accent" onclick="probeEsp32(true)">Test ESP32 Speaker</button>
-      <button class="accent" style="background:#3b2f0b;border-color:var(--amber);color:#fde68a;" onclick="testEsp32Mic()">Test ESP32 Mic (2s)</button>
+      <input id="espHost" value="192.168.18.192" size="18" title="ESP32-S3 IP or mDNS host" />
+      <input id="espPort" value="8765" size="5" title="ESP32-S3 WebSocket Port" />
+      <button class="violet" onclick="discoverEsp32()" title="Scan USB COM & mDNS for ESP32 IP">Detect IP</button>
+      <button class="primary" onclick="probeEsp32(false)">Probe WS</button>
+      <button class="accent" onclick="probeEsp32(true)">Test Speaker</button>
+      <button class="warn" onclick="testEsp32Mic()">Test Mic (2s)</button>
       <button id="pauseBtn" onclick="togglePause()">Pause</button>
       <button onclick="exportJsonl()">Export JSONL</button>
       <button class="danger" onclick="clearTraces()">Clear</button>
@@ -182,31 +355,50 @@
   </header>
 
   <main>
+    <section class="banner-bar">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <span style="color:var(--muted);font-weight:600;">Phone Settings → Laptop Trace URL:</span>
+        <span id="traceUrlPill" class="mono-pill">http://localhost:8787</span>
+        <button onclick="copyTraceUrl()">Copy URL</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <span style="color:var(--muted);">USB Serial:</span>
+        <select id="comPortSelect" title="ESP32-S3 USB COM Port"></select>
+        <button onclick="refreshPorts()">Scan Ports</button>
+        <button class="primary" onclick="sendSerial('status')">USB Status</button>
+      </div>
+    </section>
+
     <section class="kpis">
       <div class="kpi">
         <div class="kpi-label">Phone &lt;-&gt; ESP32 Link</div>
-        <div id="kWs" class="kpi-val">—</div>
-        <div id="kBle" class="kpi-sub">BLE: —</div>
+        <div id="kWs" class="kpi-val">WS: WAITING</div>
+        <div id="kBle" class="kpi-sub">BLE: — | TLS: OFF</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Active Robot & Signal</div>
-        <div id="kRobot" class="kpi-val">—</div>
-        <div id="kSignal" class="kpi-sub">RSSI: —</div>
+        <div class="kpi-label">ESP32-S3-N16R8 Memory &amp; OTA</div>
+        <div id="kRobot" class="kpi-val">buddy-esp32s3-01</div>
+        <div id="kSignal" class="kpi-sub">Heap: — | PSRAM: — | Slot: —</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Audio Routing</div>
-        <div id="kAudioState" class="kpi-val">—</div>
-        <div id="kAudioRoute" class="kpi-sub">—</div>
+        <div class="kpi-label">Power &amp; Ultrasonic Safety</div>
+        <div id="kPower" class="kpi-val">Battery unknown · Range unknown</div>
+        <div id="kSafety" class="kpi-sub">Stop state unknown | RSSI: —</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">AI Model & Grounding</div>
+        <div class="kpi-label">1.3" OLED &amp; L298N Drive</div>
+        <div id="kHwState" class="kpi-val">Motor outputs unknown</div>
+        <div id="kHwSub" class="kpi-sub">Run a status probe</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Audio Pipeline (16 kHz • 20s Wake)</div>
+        <div id="kAudioState" class="kpi-val">IDLE</div>
+        <div id="kAudioRoute" class="kpi-sub">ROBOT_MIC_WIFI -&gt; ROBOT_SPEAKER_WIFI</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">AI Brain &amp; Timeline</div>
         <div id="kModel" class="kpi-val">—</div>
-        <div id="kLang" class="kpi-sub">Lang: —</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Trace Counters</div>
-        <div id="kTotal" class="kpi-val">0</div>
-        <div id="kErr" class="kpi-sub">Errors: 0</div>
+        <div id="kErr" class="kpi-sub">Events: 0 | Warn/Err: 0</div>
       </div>
     </section>
 
@@ -214,34 +406,148 @@
       <div class="chips" id="catChips"></div>
       <div class="toolbar">
         <div class="chips" id="lvlChips"></div>
-        <input id="searchBox" placeholder="Search trace text / robot / error..." size="26" oninput="render()" />
+        <input id="searchBox" placeholder="Search trace text / command / STT / error..." size="28" oninput="render()" />
       </div>
     </section>
 
     <section class="grid">
       <div class="panel">
         <div class="panel-hdr">
-          <span>Live Transaction & Event Timeline</span>
+          <span>Live Transaction &amp; Event Timeline</span>
           <span id="shownCount">0 shown</span>
         </div>
         <div id="traceList" class="trace-list"></div>
       </div>
       <div class="panel">
         <div class="panel-hdr">
-          <span>Selected Trace & Payload Inspector</span>
+          <span>Selected Trace &amp; Payload Inspector</span>
           <span id="phoneSeen" style="color: var(--muted); font-weight: 400;">Waiting for phone...</span>
         </div>
-        <div id="detailBox" class="detail-box">Click any transaction row on the left to inspect its payload, timestamps, audio bytes, web grounding sources, or error trace.</div>
-        <div id="audioPlayerBox" style="padding:0 14px 14px;display:none;">
-          <div style="font-size:12px;color:var(--amber);margin-bottom:6px;font-weight:600;">Captured ESP32 INMP441 Mic Audio Playback:</div>
-          <audio id="micAudio" controls style="width:100%;height:36px;"></audio>
+        <div id="detailBox" class="detail-box">Click any transaction row on the left (or click Detect IP / USB Status / Probe WS above) to inspect live ESP32-S3-N16R8 JSON telemetry, PSRAM/heap metrics, audio captures, and AI route events.</div>
+      </div>
+    </section>
+
+    <section class="cockpit-grid">
+      <!-- 1. L298N Car Remote Control -->
+      <div class="card">
+        <div class="card-hdr">
+          <span>Drive Remote (<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>Space</kbd>)</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;">
+              <input id="driveViaUsb" type="checkbox" onchange="updateDriveMode()" /> USB Mode
+            </label>
+            <span id="cmdStatusPill" class="status-pill">READY</span>
+          </div>
+        </div>
+        <div class="dpad-wrap">
+          <div class="dpad">
+            <div></div>
+            <button class="primary" onclick="sendCarCmd('forward')" title="Forward (W)">▲ FWD</button>
+            <div></div>
+            <button class="primary" onclick="sendCarCmd('turn_left')" title="Turn Left (A)">◀ LEFT</button>
+            <button class="stop-btn" onclick="sendCarCmd('stop')" title="Emergency Stop (Space)">STOP</button>
+            <button class="primary" onclick="sendCarCmd('turn_right')" title="Turn Right (D)">RIGHT ▶</button>
+            <div></div>
+            <button class="primary" onclick="sendCarCmd('backward')" title="Reverse (S)">▼ REV</button>
+            <div></div>
+          </div>
+          <div class="dpad-side">
+            <button class="accent" onclick="sendCarCmd('shake_head')">Dance / Spin</button>
+            <button onclick="sendCarCmd('nod')">Rock / Nod</button>
+            <button onclick="sendCarCmd('idle')">Idle / Standby</button>
+          </div>
+        </div>
+        <div>STOP locks the motors. When stationary and safe, press ESP32 BOOT once and check for ESTOP CLEARED.</div>
+        <div id="usbTimings" hidden>USB uses fixed settings · Forward 1 s · Reverse 0.9 s · Turn 0.6 s</div>
+        <div class="slider-row" id="wifiDriveSettings">
+          <span>Speed: <strong id="spdLbl" style="color:var(--cyan)">75%</strong></span>
+          <input id="cmdSpeed" type="range" min="35" max="100" step="5" value="75" oninput="document.getElementById('spdLbl').textContent=this.value+'%'" />
+          <span>Burst: <strong id="durLbl" style="color:var(--cyan)">900ms</strong></span>
+          <input id="cmdDur" type="range" min="250" max="2500" step="50" value="900" oninput="document.getElementById('durLbl').textContent=this.value+'ms'" />
+        </div>
+      </div>
+
+      <!-- 2. USB Serial, Wi-Fi Provisioning & Hardware Controls -->
+      <div class="card">
+        <div class="card-hdr">
+          <span>USB Serial &amp; Wi-Fi Provisioning (COM Bridge)</span>
+          <span id="usbIpPill" class="status-pill">IP: 0.0.0.0</span>
+        </div>
+
+        <div class="inline-form">
+          <input id="wifiSsid" placeholder="Wi-Fi SSID (2.4 GHz)" />
+          <input id="wifiPsk" type="password" placeholder="Wi-Fi Password" />
+          <button class="accent" onclick="provisionWifiUsb()">Connect Wi-Fi</button>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button onclick="sendSerial('oled')">OLED test</button>
+          <button onclick="sendSerial('i2c')">I2C Scan (100kHz)</button>
+          <button onclick="sendSerial('beep')">Synth Chime</button>
+          <button onclick="sendSerial('pins')">Print Pins</button>
+          <button onclick="sendSerial('reconnect')">Wi-Fi Reconnect</button>
+          <button class="danger" onclick="if(confirm('Roll back ESP32-S3 to previous OTA partition and reboot?')) sendSerial('ota_rollback')">OTA Rollback</button>
+        </div>
+
+        <div class="slider-row">
+          <span>Spk Vol: <strong id="volLbl" style="color:var(--cyan)">88%</strong></span>
+          <input id="spkVol" type="range" min="0" max="100" step="4" value="88" oninput="document.getElementById('volLbl').textContent=this.value+'%'" />
+          <button class="primary" onclick="sendSerial('vol ' + document.getElementById('spkVol').value)">Apply Vol</button>
+        </div>
+
+        <div class="inline-form">
+          <input id="customSerialCmd" placeholder="Raw USB CLI command (e.g., ota http://...bin or status)" onkeydown="if(event.key==='Enter') runCustomSerial()" />
+          <button onclick="runCustomSerial()">Send CLI</button>
+        </div>
+      </div>
+
+      <!-- 3. Pinout & Live Audio Bench -->
+      <div class="card">
+        <div class="card-hdr">
+          <span>ESP32-S3-N16R8 Pinout &amp; Audio Bench</span>
+          <span id="micRatePill" class="status-pill">16 kHz 1.0x</span>
+        </div>
+
+        <div class="hw-grid">
+          <div class="hw-item">
+            <div class="hw-title"><span>INMP441 Mic</span><span style="color:var(--emerald)">I2S0</span></div>
+            <div class="hw-pins">SCK=4 • WS=5 • SD=6</div>
+            <div class="hw-note">3.3V ONLY • L/R=GND</div>
+          </div>
+          <div class="hw-item">
+            <div class="hw-title"><span>MAX98357A Amp</span><span style="color:var(--cyan)">I2S1</span></div>
+            <div class="hw-pins">BCLK=7 • LRC=10 • DIN=11</div>
+            <div class="hw-note">5V buck rail • 9dB</div>
+          </div>
+          <div class="hw-item">
+            <div class="hw-title"><span>1.3" SH1106 OLED</span><span style="color:var(--violet)">0x3C</span></div>
+            <div class="hw-pins">SDA=8 • SCL=9 (100 kHz)</div>
+            <div class="hw-note">HW I2C + Cozmo eyes</div>
+          </div>
+          <div class="hw-item">
+            <div class="hw-title"><span>L298N &amp; Safety</span><span style="color:var(--amber)">1 kHz</span></div>
+            <div class="hw-pins">L:1,2,3 • R:12,13,21 • E-STOP:0</div>
+            <div class="hw-note">HC-SR04:18/38 • VBAT:14</div>
+          </div>
+        </div>
+
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px;">
+            <span id="micSummary">Click <strong>Test Mic (2s)</strong> to verify INMP441 (16 kHz)</span>
+            <span id="micRmsLbl">RMS: — | Peak: —</span>
+          </div>
+          <div class="meter-bar"><div id="micMeterFill" class="meter-fill"></div></div>
+        </div>
+        <div id="audioPlayerBox" style="display:none;">
+          <audio id="micAudio" controls style="width:100%;height:34px;"></audio>
         </div>
       </div>
     </section>
+
   </main>
 
   <script>
-    const CATS = ['ALL', 'WS', 'BLE', 'AUDIO_MIC', 'AUDIO_SPK', 'STT', 'TTS', 'AI_WEB', 'CMD', 'SYSTEM'];
+    const CATS = ['ALL', 'WS', 'BLE', 'CMD', 'AUDIO_MIC', 'AUDIO_SPK', 'STT', 'TTS', 'AI_WEB', 'SYSTEM'];
     const LVLS = ['ALL', 'INFO', 'WARN', 'ERROR', 'DEBUG'];
     let activeCat = 'ALL';
     let activeLvl = 'ALL';
@@ -269,19 +575,60 @@
       return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
     }
 
+    const CAR_NAMES = ['IDLE', 'FORWARD', 'BACKWARD', 'TURN_LEFT', 'TURN_RIGHT', 'NOD', 'DANCE'];
+
+    let lastReportedVolume;
     function renderSnapshot() {
-      document.getElementById('kWs').textContent = 'WS: ' + (snapshot.ws_state || 'WAITING');
-      document.getElementById('kBle').textContent = 'BLE: ' + (snapshot.ble_state || '—');
-      document.getElementById('kRobot').textContent = snapshot.active_robot_id || 'No active robot';
-      const probeHeap = snapshot.last_probe?.payload?.free_heap_bytes;
-      document.getElementById('kSignal').textContent = `RSSI: ${snapshot.robot_wifi_rssi ?? '—'} dBm | Heap: ${probeHeap ?? '—'}`;
-      document.getElementById('kAudioState').textContent = snapshot.audio_state || 'IDLE';
-      document.getElementById('kAudioRoute').textContent = `${snapshot.audio_source || '—'} -> ${snapshot.audio_sink || '—'}`;
-      document.getElementById('kModel').textContent = snapshot.active_model || 'none';
-      document.getElementById('kLang').textContent = `Lang: ${snapshot.language || 'en-US'} | Web: ${snapshot.web_grounding ? 'ON' : 'OFF'}`;
+      const probe = snapshot.last_probe;
+      const age = Date.now() - probe?.checked_ms;
+      const fresh = probe?.ok && age >= 0 && age < 30000;
+      const hb = fresh ? probe.payload || {} : {};
+      const st = snapshot.last_serial_status || {};
+      const tlsOn = hb.wss_active ?? hb.use_tls ?? (st.tls === 1);
+      const phoneFresh = Date.now() - snapshot.last_phone_seen_ms < 15000;
+      const connected = hb.phone_session ?? (phoneFresh ? snapshot.ws_state === 'CONNECTED' : undefined);
+      document.getElementById('kWs').textContent = 'WS: ' + (connected === true ? 'CONNECTED' : connected === false ? 'OFFLINE' : 'UNKNOWN');
+      document.getElementById('kBle').textContent = `BLE: ${snapshot.ble_state || '—'} | TLS: ${tlsOn ? 'WSS' : 'WS'}`;
+      document.getElementById('kRobot').textContent = snapshot.active_robot_id || snapshot.last_probe?.robot_id || st.robot_id || 'buddy-esp32s3-01';
+
+      const heapB = hb.free_heap_bytes ?? snapshot.free_heap_bytes ?? st.heap_bytes;
+      const psramFree = hb.psram_free_bytes ? Math.round(hb.psram_free_bytes / 1024) + ' KB' : (st.psram ? Math.round(Number(st.psram.split('/')[0]) / 1024) + ' KB' : '—');
+      const slot = hb.ota_slot || st.ota_slot || '—';
+      document.getElementById('kSignal').textContent = `Heap: ${heapB ? Math.round(heapB / 1024) + ' KB' : '—'} | PSRAM: ${psramFree} | ${slot}`;
+
+      const battery = hb.battery_adc === true && Number.isFinite(hb.battery_percent) ? hb.battery_percent + '%' : 'unknown';
+      const range = hb.front_cm > 0 && hb.front_cm < 999 ? hb.front_cm + ' cm' : 'unknown';
+      const stop = hb.safety_stop === true ? 'latched' : hb.safety_stop === false ? 'clear' : 'unknown';
+      const pwm = hb.motor_pwm_ready === true ? 'configured' : hb.motor_pwm_ready === false ? 'fault' : 'unknown';
+      document.getElementById('kPower').textContent = 'Battery ' + battery + ' · Range ' + range;
+      document.getElementById('kSafety').textContent = 'Stop ' + stop + ' · RSSI ' + (hb.wifi_rssi ?? '—') + ' dBm';
+      document.getElementById('kHwState').textContent = 'PWM ' + pwm + ' · OLED ' + (hb.oled_ready === true ? 'ready' : hb.oled_ready === false ? 'offline' : 'unknown');
+      document.getElementById('kHwSub').textContent = fresh
+        ? 'Last probe · Left ' + (hb.left_pwm ?? '—') + ' / Right ' + (hb.right_pwm ?? '—') + ' · Motor supply unmeasured'
+        : 'Run a fresh probe · Motor supply unmeasured';
+
+      if (st.ip) {
+        const ipPill = document.getElementById('usbIpPill');
+        ipPill.textContent = `IP: ${st.ip} (${st.wifi || '?'})`;
+        ipPill.className = 'status-pill ' + (st.ip !== '0.0.0.0' ? 'ok' : 'warn');
+        if (st.ip !== '0.0.0.0' && document.getElementById('espHost').value.endsWith('.local')) {
+          document.getElementById('espHost').value = st.ip;
+        }
+      }
+      if (st.volume_pct !== undefined && st.volume_pct !== lastReportedVolume) {
+        lastReportedVolume = st.volume_pct;
+        document.getElementById('spkVol').value = st.volume_pct;
+        document.getElementById('volLbl').textContent = st.volume_pct + '%';
+      }
+
+      document.getElementById('kAudioState').textContent = connected === false ? 'No robot session'
+        : hb.mic_streaming === false && snapshot.audio_source === 'ROBOT_MIC_WIFI' ? 'Robot mic off'
+        : phoneFresh ? snapshot.audio_state || 'Unknown' : hb.mic_streaming ? 'Mic streaming' : 'No live phone data';
+      document.getElementById('kAudioRoute').textContent = phoneFresh ? `${snapshot.audio_source || '—'} → ${snapshot.audio_sink || '—'}` : '—';
+      document.getElementById('kModel').textContent = phoneFresh ? snapshot.active_model || '—' : '—';
+
       const errs = traces.filter(t => t.level === 'ERROR' || t.level === 'WARN').length;
-      document.getElementById('kTotal').textContent = String(traces.length);
-      document.getElementById('kErr').textContent = `Warnings/Errors: ${errs}`;
+      document.getElementById('kErr').textContent = `Events: ${traces.length} | Warn/Err: ${errs}`;
       if (snapshot.last_phone_seen_ms) {
         document.getElementById('phoneSeen').textContent = 'Last phone sync: ' + fmtTime(snapshot.last_phone_seen_ms);
       }
@@ -325,6 +672,12 @@
       document.getElementById('pauseBtn').textContent = paused ? 'Resume' : 'Pause';
     }
 
+    function copyTraceUrl() {
+      const url = document.getElementById('traceUrlPill').textContent;
+      navigator.clipboard?.writeText(url);
+      document.getElementById('detailBox').textContent = 'Copied Laptop Trace URL: ' + url + '\nPaste into Buddy Android App -> Settings -> Laptop Admin Server URL.';
+    }
+
     async function clearTraces() {
       await fetch('/api/clear', { method: 'POST' });
       traces = [];
@@ -339,6 +692,131 @@
       a.click();
     }
 
+    async function refreshPorts() {
+      const res = await fetch('/api/serial/ports').then(r => r.json());
+      const sel = document.getElementById('comPortSelect');
+      const cur = sel.value || res.default_port;
+      sel.innerHTML = (res.ports || []).map(p => `<option value="${escapeHtml(p)}" ${p === cur ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('') || '<option value="">No COM port</option>';
+    }
+
+    async function discoverEsp32() {
+      const res = await fetch('/api/esp32/discover').then(r => r.json());
+      document.getElementById('detailBox').textContent = JSON.stringify(res, null, 2);
+      if (res.resolved_esp_host) {
+        document.getElementById('espHost').value = res.resolved_esp_host;
+      }
+      if (res.resolved_esp_port) {
+        document.getElementById('espPort').value = res.resolved_esp_port;
+      }
+      if (res.parsed) {
+        snapshot.last_serial_status = res.parsed;
+        renderSnapshot();
+      }
+      refreshPorts();
+    }
+
+    async function sendSerial(command) {
+      const port = document.getElementById('comPortSelect').value;
+      const res = await fetch('/api/serial/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port, command })
+      }).then(r => r.json());
+      document.getElementById('detailBox').textContent = JSON.stringify(res, null, 2);
+      if (['f','b','l','r','s'].includes(command)) {
+        const pill = document.getElementById('cmdStatusPill');
+        pill.textContent = res.ok ? 'USB · reply received · rotation unverified' : res.error || 'USB · unconfirmed';
+        pill.className = 'status-pill ' + (res.ok ? 'warn' : 'err');
+      }
+      if (res.parsed_status) {
+        snapshot.last_serial_status = res.parsed_status;
+        if (res.parsed_status.ip && res.parsed_status.ip !== '0.0.0.0') {
+          document.getElementById('espHost').value = res.parsed_status.ip;
+        }
+        renderSnapshot();
+      }
+    }
+
+    function runCustomSerial() {
+      const box = document.getElementById('customSerialCmd');
+      const cmd = box.value.trim();
+      if (!cmd) return;
+      sendSerial(cmd);
+    }
+
+    async function provisionWifiUsb() {
+      const port = document.getElementById('comPortSelect').value;
+      const ssid = document.getElementById('wifiSsid').value.trim();
+      const psk = document.getElementById('wifiPsk').value;
+      if (!ssid) {
+        document.getElementById('detailBox').textContent = 'Enter a 2.4 GHz Wi-Fi SSID first.';
+        return;
+      }
+      document.getElementById('detailBox').textContent = `Sending Wi-Fi credentials (${ssid}) over ${port}...`;
+      const res = await fetch('/api/esp32/wifi', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port, ssid, psk })
+      }).then(r => r.json());
+      document.getElementById('detailBox').textContent = JSON.stringify(res, null, 2);
+      if (res.parsed_status) {
+        snapshot.last_serial_status = res.parsed_status;
+        if (res.parsed_status.ip && res.parsed_status.ip !== '0.0.0.0') {
+          document.getElementById('espHost').value = res.parsed_status.ip;
+        }
+        renderSnapshot();
+      }
+    }
+
+    setInterval(() => {
+      if (snapshot.last_probe?.ok && Date.now() - snapshot.last_probe.checked_ms >= 30000) {
+        snapshot.last_probe = null;
+      }
+      renderSnapshot();
+    }, 1000);
+
+    function updateDriveMode() {
+      const usb = document.getElementById('driveViaUsb').checked;
+      document.getElementById('usbTimings').hidden = !usb;
+      document.getElementById('wifiDriveSettings').style.display = usb ? 'none' : '';
+      document.getElementById('cmdStatusPill').textContent = usb ? 'USB · fixed bursts' : 'Wi-Fi · ready to send';
+    }
+    window.addEventListener('pageshow', updateDriveMode);
+
+    async function sendCarCmd(action) {
+      const viaUsb = document.getElementById('driveViaUsb').checked;
+      if (viaUsb) {
+        const map = { forward: 'f', backward: 'b', turn_left: 'l', turn_right: 'r', stop: 's' };
+        const indicator = document.getElementById('cmdStatusPill');
+        indicator.className = 'status-pill warn';
+        indicator.textContent = 'USB · ' + action + ' unconfirmed';
+        if (map[action]) return sendSerial(map[action]);
+        indicator.textContent = 'Unavailable in USB mode';
+        return;
+      }
+      const host = document.getElementById('espHost').value.trim();
+      const port = Number(document.getElementById('espPort').value.trim()) || 8765;
+      const speed = (Number(document.getElementById('cmdSpeed').value) || 75) / 100.0;
+      const duration_ms = action === 'stop' || action === 'idle' ? 0 : (Number(document.getElementById('cmdDur').value) || 900);
+      const pill = document.getElementById('cmdStatusPill');
+      pill.textContent = `TX ${action.toUpperCase()}...`;
+      pill.className = 'status-pill warn';
+      try {
+        const res = await fetch('/api/esp32/command', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host, port, action, duration_ms, speed })
+        });
+        const json = await res.json();
+        document.getElementById('detailBox').textContent = JSON.stringify(json, null, 2);
+        pill.textContent = json.ok ? `Wi-Fi · ${action} accepted · rotation unverified` : (json.payload?.detail || json.payload?.message || 'No confirmation');
+        pill.className = 'status-pill ' + (json.ok ? 'ok' : 'err');
+      } catch (e) {
+        pill.textContent = 'OFFLINE';
+        pill.className = 'status-pill err';
+      }
+    }
+
     async function probeEsp32(tone) {
       const host = document.getElementById('espHost').value.trim();
       const port = Number(document.getElementById('espPort').value.trim()) || 8765;
@@ -348,15 +826,18 @@
         body: JSON.stringify({ host, port, tone })
       });
       const json = await res.json();
-      document.getElementById('audioPlayerBox').style.display = 'none';
+      snapshot.last_probe = json;
+      renderSnapshot();
       document.getElementById('detailBox').textContent = JSON.stringify(json, null, 2);
     }
 
     async function testEsp32Mic() {
       const host = document.getElementById('espHost').value.trim();
       const port = Number(document.getElementById('espPort').value.trim()) || 8765;
-      document.getElementById('detailBox').textContent = 'Recording 2.0s from ESP32-S3 INMP441 microphone... Speak near the robot!';
-      document.getElementById('audioPlayerBox').style.display = 'none';
+      const pill = document.getElementById('micRatePill');
+      pill.textContent = 'RECORDING 2s...';
+      pill.className = 'status-pill warn';
+      document.getElementById('detailBox').textContent = 'Recording 2.0s from ESP32-S3 INMP441 microphone...';
       const res = await fetch('/api/esp32/mic-test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -364,14 +845,39 @@
       });
       const json = await res.json();
       document.getElementById('detailBox').textContent = JSON.stringify(json, null, 2);
-      if (json.ok && json.wav_url) {
-        const audio = document.getElementById('micAudio');
-        audio.src = json.wav_url;
-        document.getElementById('audioPlayerBox').style.display = 'block';
+      if (json.ok) {
+        const pct = Math.min(100, Math.round((json.rms / 3500) * 100));
+        document.getElementById('micMeterFill').style.width = pct + '%';
+        document.getElementById('micRmsLbl').textContent = `RMS: ${json.rms} | Peak: ${json.peak_abs} | ${json.audio_quality || ''}`;
+        const heardTxt = json.transcript ? ` • Heard: "${json.transcript}"` : (json.signal_detected ? ' • No speech recognized' : '');
+        document.getElementById('micSummary').innerHTML =
+          `<strong>${json.frames} frames</strong> (${json.duration_ms} ms) • <strong>${json.signal_detected ? 'VOICE OK' : 'QUIET'}</strong>${heardTxt}`;
+        pill.textContent = `${json.frames} frames (${(json.duration_ms/1000).toFixed(2)}s)`;
+        pill.className = 'status-pill ' + (json.frames >= 85 ? 'ok' : 'warn');
+        if (json.wav_url) {
+          const audio = document.getElementById('micAudio');
+          audio.src = json.wav_url;
+          document.getElementById('audioPlayerBox').style.display = 'block';
+        }
+      } else {
+        pill.textContent = 'MIC ERR';
+        pill.className = 'status-pill err';
       }
     }
 
+    document.addEventListener('keydown', (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+      if (e.repeat) return;
+      const k = e.key.toLowerCase();
+      if (k === 'w') { e.preventDefault(); sendCarCmd('forward'); }
+      else if (k === 's') { e.preventDefault(); sendCarCmd('backward'); }
+      else if (k === 'a') { e.preventDefault(); sendCarCmd('turn_left'); }
+      else if (k === 'd') { e.preventDefault(); sendCarCmd('turn_right'); }
+      else if (k === ' ') { e.preventDefault(); sendCarCmd('stop'); }
+    });
+
     buildChips();
+    refreshPorts();
     const es = new EventSource('/api/stream');
     es.onopen = () => document.getElementById('connDot').classList.remove('offline');
     es.onerror = () => document.getElementById('connDot').classList.add('offline');
@@ -382,6 +888,10 @@
         snapshot = msg.init.snapshot || {};
         if (msg.init.esp_host) document.getElementById('espHost').value = msg.init.esp_host;
         if (msg.init.esp_port) document.getElementById('espPort').value = msg.init.esp_port;
+        if (Array.isArray(msg.init.laptop_ips) && msg.init.laptop_ips.length > 0) {
+          const port = location.port || '8787';
+          document.getElementById('traceUrlPill').textContent = `http://${msg.init.laptop_ips[0]}:${port}`;
+        }
         render();
         return;
       }

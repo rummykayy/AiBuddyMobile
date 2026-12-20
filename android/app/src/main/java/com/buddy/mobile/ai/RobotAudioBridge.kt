@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.buddy.mobile.ai.audio.AndroidMediaCodecOpusCodec
 import com.buddy.mobile.ai.audio.AudioFormatConfig
 import com.buddy.mobile.ai.audio.AudioPipeline
 import com.buddy.mobile.ai.audio.AudioPipelineEvent
@@ -14,6 +15,7 @@ import com.buddy.mobile.ai.audio.AudioSource
 import com.buddy.mobile.ai.conversation.ConversationInput
 import com.buddy.mobile.ai.conversation.ConversationRouteResult
 import com.buddy.mobile.ai.conversation.ConversationRouter
+import com.buddy.mobile.ai.conversation.ConversationStreamEvent
 import com.buddy.mobile.ai.conversation.RobotConnectionMode
 import com.buddy.mobile.ai.conversation.RobotManager
 import com.buddy.mobile.connectivity.protocol.AudioEndPayload
@@ -21,6 +23,7 @@ import com.buddy.mobile.connectivity.protocol.AudioStartPayload
 import com.buddy.mobile.connectivity.protocol.BuddyMessageTypes
 import com.buddy.mobile.connectivity.protocol.ProtocolSerializer
 import com.buddy.mobile.connectivity.protocol.RobotStatusPayload
+import com.buddy.mobile.connectivity.protocol.HeartbeatPayload
 import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
 import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
 import com.buddy.mobile.core.common.BuddyRuntimeConfig
@@ -33,9 +36,18 @@ import com.buddy.mobile.feature.settings.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import com.buddy.mobile.core.common.BuddyConversationPhase
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -60,6 +72,9 @@ class RobotAudioBridge @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val started = AtomicBoolean(false)
     private val inboundFrameCounter = AtomicLong(0L)
+    private val phoneOpusAvailable by lazy { AndroidMediaCodecOpusCodec().isAvailable }
+    private val negotiatedRobotCodecs = ConcurrentHashMap<String, String>()
+    private val activeRouteJobs = ConcurrentHashMap<String, Job>()
 
     @Volatile
     private var activeOutboundStreamId: String? = null
@@ -69,6 +84,41 @@ class RobotAudioBridge @Inject constructor(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
+
+        // The OLED follows the conversation window, not the continuous wake-word stream.
+        scope.launch {
+            combine(webSocketClient.connectionState, BuddyRuntimeConfig.conversationWindow,
+                BuddyRuntimeConfig.prefs) { connection, window, prefs ->
+                Triple(connection, window, prefs.enableWakeWord)
+            }.collectLatest { (connection, window, wakeEnabled) ->
+                if (connection != WebSocketConnectionState.CONNECTED) return@collectLatest
+                do {
+                    val remaining = when {
+                        !wakeEnabled -> WakeWordCoordinator.DEFAULT_CONVERSATION_WINDOW_MS
+                        window.phase != BuddyConversationPhase.ACTIVE_CONVERSATION -> 0L
+                        else -> (window.expiresAtMs - System.currentTimeMillis()).coerceIn(
+                            0L, WakeWordCoordinator.DEFAULT_CONVERSATION_WINDOW_MS)
+                    }
+                    webSocketClient.sendEnvelope("voice.window", buildJsonObject { put("remaining_ms", remaining) })
+                    if (wakeEnabled) break
+                    delay(3000)
+                } while (true)
+            }
+        }
+
+        // Expire without waiting for a subsequent transcript. A new turn cancels the old timer.
+        scope.launch {
+            BuddyRuntimeConfig.conversationWindow.collectLatest { window ->
+                if (window.phase != BuddyConversationPhase.ACTIVE_CONVERSATION) return@collectLatest
+                delay((window.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
+                if (activeRouteJobs.values.any { it.isActive } ||
+                    audioPipeline.state.value == com.buddy.mobile.ai.audio.AudioPipelineState.SPEAKING) {
+                    WakeWordCoordinator.refreshConversationWindowIfActive()
+                } else {
+                    WakeWordCoordinator.expireIfIdle()
+                }
+            }
+        }
 
         // 1. Outbound robot speaker frames & barge-in -> WebSocket
         scope.launch {
@@ -88,9 +138,11 @@ class RobotAudioBridge @Inject constructor(
                                     detail = "stream=$streamId",
                                     robotId = event.robotId
                                 )
+                                val activeCodec = audioPipeline.activeRouting.value?.format?.codec ?: "pcm_s16le"
                                 val startPayload = ProtocolSerializer.encodePayload(
                                     AudioStartPayload(
                                         streamId = streamId,
+                                        codec = activeCodec,
                                         direction = "phone_to_robot"
                                     )
                                 )
@@ -141,6 +193,8 @@ class RobotAudioBridge @Inject constructor(
 
                     is AudioPipelineEvent.BargeInTriggered -> {
                         runCatching { Log.i("RobotAudioBridge", "Barge-in triggered: ${event.reason}") }
+                        activeRouteJobs.remove(event.robotId)?.cancel()
+                        conversationRouter.cancelActiveGeneration(event.robotId)
                         webSocketClient.clearOutboundAudioQueue()
                         activeOutboundStreamId?.let { streamId ->
                             if (webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED) {
@@ -154,22 +208,17 @@ class RobotAudioBridge @Inject constructor(
                     }
 
                     is AudioPipelineEvent.TranscriptReady -> {
-                        if (event.isFinal && event.text.isNotBlank()) {
+                        if (event.isFinal && event.text.isNotBlank() &&
+                            webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED &&
+                            audioPipeline.activeRouting.value?.robotId == event.robotId) {
                             val prefs = BuddyRuntimeConfig.prefs.value
                             when (val decision = WakeWordCoordinator.evaluateTranscript(
                                 rawTranscript = event.text,
                                 language = prefs.language,
-                                wakeWordEnabled = prefs.enableWakeWord
+                                wakeWordEnabled = prefs.enableWakeWord,
+                                speechStartedAtMs = event.speechStartedAtMs
                             )) {
-                                is WakeWordDecision.IgnoreAmbient -> {
-                                    BuddyTraceBus.record(
-                                        category = TraceCategory.AI_WEB,
-                                        title = "Ignored Ambient (awaiting \"Buddy\")",
-                                        detail = "\"${event.text}\"",
-                                        level = TraceLevel.DEBUG,
-                                        robotId = event.robotId
-                                    )
-                                }
+                                is WakeWordDecision.IgnoreAmbient -> Unit
 
                                 is WakeWordDecision.WakeOnly -> {
                                     BuddyTraceBus.record(
@@ -180,7 +229,7 @@ class RobotAudioBridge @Inject constructor(
                                         robotId = event.robotId
                                     )
                                     scope.launch {
-                                        audioPipeline.speakResponse(event.robotId, decision.ackPrompt)
+                                        audioPipeline.speakResponse(event.robotId, decision.ackPrompt)?.join()
                                         WakeWordCoordinator.refreshConversationWindowIfActive()
                                     }
                                 }
@@ -211,34 +260,63 @@ class RobotAudioBridge @Inject constructor(
                                         level = TraceLevel.INFO,
                                         robotId = event.robotId
                                     )
-                                    scope.launch {
-                                        val res = conversationRouter.route(
-                                            ConversationInput(robotId = event.robotId, text = decision.query)
-                                        )
-                                        when (res) {
-                                            is ConversationRouteResult.AiReply -> {
-                                                audioPipeline.speakResponse(event.robotId, res.text)
+                                    activeRouteJobs.remove(event.robotId)?.cancel()
+                                    val routeJob = scope.launch {
+                                        val sentenceChannel = Channel<String>(capacity = 32)
+                                        var ttsStarted = false
+                                        var playback: Job? = null
+                                        try {
+                                            conversationRouter.routeStreaming(
+                                                ConversationInput(robotId = event.robotId, text = decision.query)
+                                            ).collect { streamEv ->
+                                                when (streamEv) {
+                                                    is ConversationStreamEvent.SentenceChunk -> {
+                                                        if (!ttsStarted) {
+                                                            ttsStarted = true
+                                                            playback = audioPipeline.speakStreaming(
+                                                                event.robotId,
+                                                                sentenceChannel.receiveAsFlow()
+                                                            )
+                                                        }
+                                                        sentenceChannel.send(streamEv.sentence)
+                                                    }
+                                                    is ConversationStreamEvent.Completed -> {
+                                                        sentenceChannel.close()
+                                                        when (val res = streamEv.result) {
+                                                            is ConversationRouteResult.AiReply -> {
+                                                                if (!ttsStarted && res.text.isNotBlank()) {
+                                                                    playback = audioPipeline.speakResponse(event.robotId, res.text)
+                                                                }
+                                                            }
+                                                            is ConversationRouteResult.SafetyCommandExecuted -> {
+                                                                BuddyTraceBus.record(
+                                                                    category = TraceCategory.SYSTEM,
+                                                                    title = "Car SAFETY STOP Dispatched",
+                                                                    detail = "action=${res.action.wireName} dispatched=${res.dispatched}",
+                                                                    robotId = event.robotId
+                                                                )
+                                                            }
+                                                            is ConversationRouteResult.AllowlistedCommandExecuted -> {
+                                                                BuddyTraceBus.record(
+                                                                    category = TraceCategory.SYSTEM,
+                                                                    title = "Car Movement Command Dispatched",
+                                                                    detail = "action=${res.action.wireName} dispatched=${res.dispatched}",
+                                                                    robotId = event.robotId
+                                                                )
+                                                            }
+                                                            else -> Unit
+                                                        }
+                                                    }
+                                                }
                                             }
-                                            is ConversationRouteResult.SafetyCommandExecuted -> {
-                                                BuddyTraceBus.record(
-                                                    category = TraceCategory.SYSTEM,
-                                                    title = "Car SAFETY STOP Dispatched",
-                                                    detail = "action=${res.action.wireName} dispatched=${res.dispatched}",
-                                                    robotId = event.robotId
-                                                )
-                                            }
-                                            is ConversationRouteResult.AllowlistedCommandExecuted -> {
-                                                BuddyTraceBus.record(
-                                                    category = TraceCategory.SYSTEM,
-                                                    title = "Car Movement Command Dispatched",
-                                                    detail = "action=${res.action.wireName} dispatched=${res.dispatched}",
-                                                    robotId = event.robotId
-                                                )
-                                            }
-                                            else -> Unit
+                                        } finally {
+                                            sentenceChannel.close()
+                                            playback?.join()
+                                            activeRouteJobs.remove(event.robotId, coroutineContext[Job]!!)
                                         }
                                         WakeWordCoordinator.refreshConversationWindowIfActive()
                                     }
+                                    activeRouteJobs[event.robotId] = routeJob
                                 }
                             }
                         }
@@ -267,6 +345,15 @@ class RobotAudioBridge @Inject constructor(
         scope.launch {
             webSocketClient.inboundMessages.collect { env ->
                 when (env.type) {
+                    BuddyMessageTypes.CONNECTION_HEARTBEAT -> {
+                        val hb = runCatching {
+                            ProtocolSerializer.decodePayload<HeartbeatPayload>(env.payload)
+                        }.getOrNull() ?: return@collect
+                        robotManager.updateConnectionAndTelemetry(
+                            robotId = env.robotId, wifiRssi = hb.wifiRssi,
+                            safetyStopActive = hb.safetyStop, motorPwmReady = hb.motorPwmReady
+                        )
+                    }
                     BuddyMessageTypes.ROBOT_STATUS -> {
                         val status = runCatching {
                             ProtocolSerializer.decodePayload<RobotStatusPayload>(env.payload)
@@ -274,6 +361,16 @@ class RobotAudioBridge @Inject constructor(
                         val targetId = robotManager.getSessionState(env.robotId)?.robotId
                             ?: robotManager.activeRobotId.value
                             ?: return@collect
+                        val desiredCodec = if (phoneOpusAvailable &&
+                            status.supportedAudioCodecs.any { it.equals("opus", ignoreCase = true) }
+                        ) {
+                            "opus"
+                        } else {
+                            "pcm_s16le"
+                        }
+                        if (negotiatedRobotCodecs.put(targetId, desiredCodec) != desiredCodec) {
+                            configureRoutingForRobot(targetId)
+                        }
                         robotManager.updateConnectionAndTelemetry(
                             robotId = targetId,
                             connectionMode = RobotConnectionMode.WIFI_WEBSOCKET,
@@ -313,7 +410,15 @@ class RobotAudioBridge @Inject constructor(
                     }.onFailure { err ->
                         runCatching { Log.w("RobotAudioBridge", "FGS start skipped: ${err.message}") }
                     }
-                } else if (connState == WebSocketConnectionState.CLOSED ||
+                } else {
+                    WakeWordCoordinator.disarmToWakeWord()
+                    activeRouteJobs.values.forEach { it.cancel() }
+                    activeRouteJobs.clear()
+                    robotManager.robots.value.values.filter { it.connectionMode == RobotConnectionMode.WIFI_WEBSOCKET }
+                        .forEach { robotManager.updateConnectionAndTelemetry(it.robotId, connectionMode = RobotConnectionMode.DISCONNECTED) }
+                    if (audioPipeline.activeRouting.value?.source == AudioSource.ROBOT_MIC_WIFI) audioPipeline.stopStream()
+                }
+                if (connState == WebSocketConnectionState.CLOSED ||
                     connState == WebSocketConnectionState.DISCONNECTED
                 ) {
                     activeOutboundStreamId = null
@@ -339,7 +444,11 @@ class RobotAudioBridge @Inject constructor(
                     if (shouldStream && activeInboundMicStreamId == null) {
                         val streamId = "mic-auto-${routing!!.robotId}-${System.currentTimeMillis()}"
                         val startPayload = ProtocolSerializer.encodePayload(
-                            AudioStartPayload(streamId = streamId, direction = "robot_to_phone")
+                            AudioStartPayload(
+                                streamId = streamId,
+                                codec = routing.format.codec,
+                                direction = "robot_to_phone"
+                            )
                         )
                         if (webSocketClient.sendEnvelope(BuddyMessageTypes.AUDIO_START, startPayload) != null) {
                             activeInboundMicStreamId = streamId
@@ -375,13 +484,14 @@ class RobotAudioBridge @Inject constructor(
             ?.let { runCatching { AudioSink.valueOf(it) }.getOrNull() }
             ?: settings.defaultAudioSink
         val langTag = BuddyRuntimeConfig.prefs.value.language.tag
+        val codec = negotiatedRobotCodecs[robotId] ?: "pcm_s16le"
         audioPipeline.configureRouting(
             AudioRoutingConfig(
                 robotId = robotId,
                 source = source,
                 sink = sink,
                 allowCloudAudioStreaming = settings.streamRawAudioToCloud,
-                format = AudioFormatConfig(languageTag = langTag)
+                format = AudioFormatConfig(languageTag = langTag, codec = codec)
             )
         )
     }

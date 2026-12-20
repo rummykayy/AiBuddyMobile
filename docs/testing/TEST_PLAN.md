@@ -1,7 +1,7 @@
 # Test Plan — Buddy Mobile AI
 
 ## Verification Separation Rule
-All test reports MUST clearly distinguish **Simulated / Mock Robot tests** from **Real ESP32-S3 Mini Hardware tests**.
+All test reports MUST clearly distinguish **Simulated / Mock Robot tests** from **Real ESP32-S3-N16R8 Hardware tests**.
 
 ## Test Pyramid
 1. **Unit Tests:** `ModelSelector`, `ConversationRouter`, `MemoryManager`, `RobotSessionManager`, `ProtocolSerializer`, token/auth validation.

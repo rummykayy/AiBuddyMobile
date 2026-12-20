@@ -15,6 +15,7 @@ import com.buddy.mobile.core.network.ModelDownloadUrlResponseDto
 import com.buddy.mobile.core.network.RegisterRequestDto
 import com.buddy.mobile.core.network.SubscriptionDto
 import com.buddy.mobile.core.network.TokenPairResponseDto
+import com.buddy.mobile.core.network.UsageEventOutDto
 import com.buddy.mobile.core.network.UsageEventRequestDto
 import com.buddy.mobile.core.network.UsageSummaryDto
 import com.buddy.mobile.core.security.AuthTokens
@@ -66,20 +67,21 @@ class SubscriptionViewModelTest {
 
         assertFalse(vm.uiState.value.isOfflineOrSignedOut)
         assertEquals(BuddyPlanTier.MEMORY_PLUS, vm.uiState.value.currentTier)
-        assertEquals(900, vm.uiState.value.geminiSecondsUsed)
-        assertEquals(1800, vm.uiState.value.geminiSecondsLimit)
+        assertEquals(150, vm.uiState.value.geminiSecondsUsed)
+        assertEquals(300, vm.uiState.value.geminiSecondsLimit)
         assertEquals(0.5f, vm.uiState.value.secondsProgress, 0.01f)
 
         vm.selectPlan(BuddyPlanTier.CLOUD_PRO)
         assertEquals(BuddyPlanTier.CLOUD_PRO, vm.uiState.value.currentTier)
-        assertEquals(10800, vm.uiState.value.geminiSecondsLimit)
+        assertEquals(7200, vm.uiState.value.geminiSecondsLimit)
+        assertEquals(2000, vm.uiState.value.geminiRequestsLimit)
     }
 }
 
 private class FakeSubscriptionCloudApi : BuddyCloudApi {
     private var currentTier = "memory_plus"
-    private var secondsLimit = 1800
-    private var requestsLimit = 150
+    private var secondsLimit = 300
+    private var requestsLimit = 60
 
     override suspend fun getUsageSummary(): Result<UsageSummaryDto> = Result.success(
         UsageSummaryDto(
@@ -87,13 +89,14 @@ private class FakeSubscriptionCloudApi : BuddyCloudApi {
             tier = currentTier,
             periodStart = "2026-12-01T00:00:00Z",
             periodEnd = "2027-01-01T00:00:00Z",
-            geminiSecondsUsed = 900,
-            geminiSecondsLimit = secondsLimit,
-            geminiRequestsUsed = 75,
-            geminiRequestsLimit = requestsLimit,
-            audioInputBytes = 4096L,
-            audioOutputBytes = 8192L,
-            quotaExceeded = false
+            totalDurationSeconds = 150,
+            totalRequests = 30,
+            totalAudioInputBytes = 4096L,
+            totalAudioOutputBytes = 8192L,
+            quotaLimitSeconds = secondsLimit,
+            quotaLimitRequests = requestsLimit,
+            remainingSeconds = (secondsLimit - 150).coerceAtLeast(0),
+            remainingRequests = (requestsLimit - 30).coerceAtLeast(0)
         )
     )
 
@@ -129,6 +132,6 @@ private class FakeSubscriptionCloudApi : BuddyCloudApi {
     override suspend fun getMemoryChanges(sinceRevision: Long, limit: Int): Result<MemoryChangesResponseDto> = Result.failure(UnsupportedOperationException())
     override suspend fun getModelCatalogue(): Result<ModelCatalogueResponseDto> = Result.failure(UnsupportedOperationException())
     override suspend fun getModelDownloadUrl(modelId: String): Result<ModelDownloadUrlResponseDto> = Result.failure(UnsupportedOperationException())
-    override suspend fun recordUsageEvent(request: UsageEventRequestDto): Result<UsageSummaryDto> = Result.failure(UnsupportedOperationException())
+    override suspend fun recordUsageEvent(request: UsageEventRequestDto): Result<UsageEventOutDto> = Result.failure(UnsupportedOperationException())
     override suspend fun issueCloudAiSessionToken(request: CloudAiSessionTokenRequestDto): Result<CloudAiSessionTokenResponseDto> = Result.failure(UnsupportedOperationException())
 }

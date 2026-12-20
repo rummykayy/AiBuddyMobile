@@ -10,13 +10,13 @@ sealed interface WakeWordDecision {
 /**
  * Pure wake-word parser and conversation window manager for "Buddy".
  * - In WAKE mode (default): ignores ambient background speech until "Buddy" (or Tamil "பட்டி"/"படி")
- *   is heard, then opens a rolling 45-second conversation window so follow-ups need no wake word.
+ *   is heard, then opens a rolling 6-second conversation window so follow-ups need no wake word.
  */
 object WakeWordCoordinator {
-    const val DEFAULT_CONVERSATION_WINDOW_MS: Long = 45_000L
+    const val DEFAULT_CONVERSATION_WINDOW_MS: Long = 20_000L
 
     private val englishWakeRegex = Regex(
-        """(?i)(?:^|[\s,.;:!?])(?:(?:hey|hi|hello|ok|okay)\s+)?(?:buddy|badi|body|bobby|birdie|birdy|paddy)(?:\s*[,.;:!?-]|\s+|$)"""
+        """(?i)(?:^|[\s,.;:!?])(?:(?:hey|hi|hello|ok|okay)\s+)?(?:buddy|badi)(?:\s*[,.;:!?-]|\s+|$)"""
     )
     private val tamilWakePhrases = listOf("பட்டி", "படி", "படீ")
     private val endPhrases = setOf(
@@ -70,6 +70,15 @@ object WakeWordCoordinator {
         }
     }
 
+    fun expireIfIdle(nowMs: Long = System.currentTimeMillis()) {
+        BuddyRuntimeConfig.updateConversationWindow { window ->
+            if (window.phase == BuddyConversationPhase.ACTIVE_CONVERSATION && nowMs >= window.expiresAtMs) {
+                // Preserve the cutoff for speech already captured. Explicit disarm clears it.
+                window.copy(phase = BuddyConversationPhase.IDLE_WAKE_ARMED)
+            } else window
+        }
+    }
+
     fun disarmToWakeWord(nowMs: Long = System.currentTimeMillis()) {
         val prefs = BuddyRuntimeConfig.prefs.value
         BuddyRuntimeConfig.updateConversationWindow {
@@ -85,7 +94,8 @@ object WakeWordCoordinator {
         rawTranscript: String,
         language: BuddyLanguage = BuddyRuntimeConfig.prefs.value.language,
         wakeWordEnabled: Boolean = BuddyRuntimeConfig.prefs.value.enableWakeWord,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        speechStartedAtMs: Long? = null
     ): WakeWordDecision {
         val trimmed = rawTranscript.trim()
         if (trimmed.isBlank()) return WakeWordDecision.IgnoreAmbient
@@ -98,13 +108,14 @@ object WakeWordCoordinator {
         }
 
         val (matchedWake, remainder) = extractWakeWordAndRemainder(trimmed)
-        val currentlyActive = isConversationActive(nowMs)
+        val window = BuddyRuntimeConfig.conversationWindow.value
+        val currentlyActive = if (speechStartedAtMs == null) isConversationActive(nowMs)
+        else speechStartedAtMs in window.lastWakeWordAtMs until window.expiresAtMs &&
+            nowMs - speechStartedAtMs in 0L..15_000L
 
         if (!currentlyActive) {
             if (!matchedWake) {
-                BuddyRuntimeConfig.updateConversationWindow {
-                    it.copy(phase = BuddyConversationPhase.IDLE_WAKE_ARMED)
-                }
+                expireIfIdle(nowMs)
                 return WakeWordDecision.IgnoreAmbient
             }
 
@@ -113,7 +124,7 @@ object WakeWordCoordinator {
                 val ack = if (language == BuddyLanguage.TAMIL) {
                     "சொல்லுங்க, கேட்கிறேன்."
                 } else {
-                    "Yes, I'm listening."
+                    "Yes, go ahead."
                 }
                 WakeWordDecision.WakeOnly(ack)
             } else {
@@ -125,7 +136,7 @@ object WakeWordCoordinator {
         val effectiveText = if (matchedWake && remainder.isNotBlank()) remainder else trimmed
         val normalizedEnd = effectiveText.lowercase().replace(Regex("[^a-z\\p{L}\\s]"), " ")
             .replace(Regex("\\s+"), " ").trim()
-        if (normalizedEnd in endPhrases || (matchedWake && remainder.lowercase() in setOf("bye", "stop", "sleep"))) {
+        if (trimmed.lowercase().trimEnd('.', ',', '!', '?') in endPhrases || normalizedEnd in endPhrases || (matchedWake && remainder.lowercase() in setOf("bye", "stop", "sleep"))) {
             disarmToWakeWord(nowMs)
             val bye = if (language == BuddyLanguage.TAMIL) {
                 "சரி, காத்திருக்கிறேன். தேவைப்படும்போது பட்டி என்று சொல்லுங்கள்."
@@ -150,7 +161,12 @@ object WakeWordCoordinator {
     internal fun extractWakeWordAndRemainder(text: String): Pair<Boolean, String> {
         val m = englishWakeRegex.find(text)
         if (m != null) {
-            val after = text.substring(m.range.last + 1).trimStart(',', '.', ';', ':', '!', '?', '-', ' ')
+            var after = text.substring(m.range.last + 1).trimStart(',', '.', ';', ':', '!', '?', '-', ' ')
+            // One recognition result can contain several attempts to wake Buddy.
+            while (after.isNotBlank()) {
+                val repeated = englishWakeRegex.matchAt(after, 0) ?: break
+                after = after.substring(repeated.range.last + 1).trimStart(',', '.', ';', ':', '!', '?', '-', ' ')
+            }
             val before = text.substring(0, m.range.first).trimEnd(',', '.', ';', ':', '!', '?', '-', ' ')
             val combined = if (after.isNotBlank()) after else before
             return true to combined.trim()

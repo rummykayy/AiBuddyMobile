@@ -267,10 +267,13 @@ class MemoryViewModel @Inject constructor(
                 val mutations = pending.mapNotNull { queueItem ->
                     runCatching {
                         val payload = json.decodeFromString<MemorySyncQueuePayload>(queueItem.payloadJson)
+                        val resolvedCloudRobotId = payload.robotId?.let { localId ->
+                            tokenVault.getCloudRobotId(accountId, localId) ?: localId
+                        }
                         MemorySyncMutationDto(
                             mutationId = payload.eventId,
                             memoryId = payload.memoryId,
-                            robotId = payload.robotId,
+                            robotId = resolvedCloudRobotId,
                             category = payload.category,
                             content = payload.content,
                             summary = payload.sourceSummary,

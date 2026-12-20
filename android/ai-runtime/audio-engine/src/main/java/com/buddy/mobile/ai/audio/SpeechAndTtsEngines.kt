@@ -40,11 +40,56 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 
 /**
- * On-device Speech-To-Text interface (e.g., whisper.cpp / Sherpa-ONNX / Moonshine).
+ * Real-time streaming STT session allowing live PCM16 frames to be fed as they arrive
+ * from the robot/phone mic without buffering the whole utterance or replaying at 1x speed.
+ */
+interface StreamingSpeechSession {
+    fun feedPcm16(pcm16Bytes: ByteArray)
+    suspend fun finishAndAwaitTranscript(): Result<String>
+    fun cancel()
+}
+
+/**
+ * Pluggable offline PCM16 STT backend hook (e.g., whisper.cpp JNI or Sherpa-ONNX)
+ * usable across all Android API levels (`minSdk = 29+`) for robot & phone PCM streams.
+ */
+interface LocalPcmSttBackend {
+    val backendName: String
+    fun isModelAvailable(context: Context): Boolean
+    suspend fun transcribePcm16(
+        context: Context,
+        pcm16Audio: ByteArray,
+        format: AudioFormatConfig
+    ): Result<String>
+}
+
+object LocalSttBackendRegistry {
+    @Volatile
+    var activeBackend: LocalPcmSttBackend? = null
+
+    fun discoverModelDir(context: Context): File? {
+        val candidates = listOfNotNull(
+            File(context.filesDir, "stt"),
+            context.getExternalFilesDir("stt")
+        )
+        return candidates.firstOrNull { dir ->
+            dir.exists() && dir.listFiles()?.any { file ->
+                (file.name.startsWith("ggml-", ignoreCase = true) && file.extension.equals("bin", ignoreCase = true)) ||
+                    file.extension.equals("onnx", ignoreCase = true) ||
+                    (file.isDirectory && file.name.contains("sherpa", ignoreCase = true))
+            } == true
+        }
+    }
+}
+
+/**
+ * On-device Speech-To-Text interface (e.g., whisper.cpp / Sherpa-ONNX / Moonshine / Android SpeechRecognizer).
  */
 interface SpeechToTextEngine {
     val isOfflineCapable: Boolean
+    val supportsStreaming: Boolean get() = false
     suspend fun transcribeUtterance(pcm16Audio: ByteArray, format: AudioFormatConfig): Result<String>
+    fun beginStreamingSession(format: AudioFormatConfig): StreamingSpeechSession? = null
 }
 
 /**
@@ -55,6 +100,7 @@ interface TextToSpeechEngine {
     fun setLanguageTag(languageTag: String) {}
     suspend fun synthesizeToPcm(text: String, format: AudioFormatConfig): Result<ByteArray>
     suspend fun speakLocally(text: String): Result<Unit>
+    suspend fun speakLocally(text: String, flush: Boolean): Result<Unit> = speakLocally(text)
     fun stop()
     fun shutdown()
 }
@@ -102,10 +148,22 @@ class BoundedAudioJitterBuffer(
 }
 
 /**
- * Default SpeechToTextEngine placeholder until local whisper.cpp / Sherpa-ONNX model weights are installed.
+ * Offline local STT adapter delegating to [LocalSttBackendRegistry.activeBackend] (whisper.cpp / Sherpa-ONNX)
+ * when configured, or reporting discovered model folder status.
  */
 @Singleton
-class UnconfiguredLocalSpeechToTextEngine @Inject constructor() : SpeechToTextEngine {
+class UnconfiguredLocalSpeechToTextEngine : SpeechToTextEngine {
+    private val context: Context?
+
+    @Inject
+    constructor(@ApplicationContext context: Context) {
+        this.context = context
+    }
+
+    constructor() {
+        this.context = null
+    }
+
     override val isOfflineCapable: Boolean = true
 
     override suspend fun transcribeUtterance(
@@ -115,15 +173,29 @@ class UnconfiguredLocalSpeechToTextEngine @Inject constructor() : SpeechToTextEn
         if (pcm16Audio.isEmpty()) {
             return Result.failure(IllegalArgumentException("Audio utterance is empty"))
         }
+        val ctx = context
+        val backend = LocalSttBackendRegistry.activeBackend
+        if (ctx != null && backend != null && backend.isModelAvailable(ctx)) {
+            return backend.transcribePcm16(ctx, pcm16Audio, format)
+        }
+        val modelHint = ctx?.let { LocalSttBackendRegistry.discoverModelDir(it)?.absolutePath }
         return Result.failure(
-            IllegalStateException("On-device STT engine model not loaded; provide an STT model or text prompt")
+            IllegalStateException(
+                if (modelHint != null) {
+                    "STT weights found at $modelHint, but no whisper.cpp/Sherpa-ONNX LocalPcmSttBackend is registered"
+                } else {
+                    "On-device STT engine model not loaded; place whisper/Sherpa-ONNX weights in files/stt or use platform STT"
+                }
+            )
         )
     }
 }
 
 /**
- * Android platform [SpeechToTextEngine] backed by [SpeechRecognizer] + `EXTRA_AUDIO_SOURCE`
- * (Android 13+ / API 33+), enabling PCM-16 transcription for robot mic streams over Wi-Fi.
+ * Android platform [SpeechToTextEngine] supporting:
+ * - Zero-replay live streaming via [ParcelFileDescriptor] + `EXTRA_AUDIO_SOURCE` on Android 13+ (API 33+)
+ * - Pluggable offline [LocalPcmSttBackend] (whisper.cpp / Sherpa-ONNX) on all APIs >= 29
+ * - Android 10-12 (API 29-32) platform [SpeechRecognizer] fallback when local STT weights are absent
  */
 @Singleton
 class AndroidSpeechToTextEngine @Inject constructor(
@@ -134,8 +206,26 @@ class AndroidSpeechToTextEngine @Inject constructor(
     private val unsupportedOnDeviceTags = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override val isOfflineCapable: Boolean
+        get() {
+            val localBackend = LocalSttBackendRegistry.activeBackend
+            if (localBackend != null && localBackend.isModelAvailable(context)) return true
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        }
+
+    override val supportsStreaming: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            (SpeechRecognizer.isRecognitionAvailable(context) ||
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context))
+
+    override fun beginStreamingSession(format: AudioFormatConfig): StreamingSpeechSession? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val hasStandard = SpeechRecognizer.isRecognitionAvailable(context)
+        val hasOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context) &&
+            !unsupportedOnDeviceTags.contains(format.languageTag)
+        if (!hasStandard && !hasOnDevice) return null
+        return PipeStreamingSpeechSession(useOnDevice = !hasStandard, format = format)
+    }
 
     override suspend fun transcribeUtterance(
         pcm16Audio: ByteArray,
@@ -144,10 +234,16 @@ class AndroidSpeechToTextEngine @Inject constructor(
         if (pcm16Audio.isEmpty()) {
             return Result.failure(IllegalArgumentException("Audio utterance is empty"))
         }
+
+        // 1) Prefer registered local whisper.cpp / Sherpa-ONNX backend on any API level (29+) when installed
+        val localBackend = LocalSttBackendRegistry.activeBackend
+        if (localBackend != null && localBackend.isModelAvailable(context)) {
+            return localBackend.transcribePcm16(context, pcm16Audio, format)
+        }
+
+        // 2) Android 10-12 (API 29-32) fallback when EXTRA_AUDIO_SOURCE is unavailable
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return Result.failure(
-                IllegalStateException("Robot PCM speech-to-text requires Android 13+ or local STT weights")
-            )
+            return transcribeApi29To32Fallback(format)
         }
 
         val hasStandard = SpeechRecognizer.isRecognitionAvailable(context)
@@ -170,6 +266,227 @@ class AndroidSpeechToTextEngine @Inject constructor(
         return transcribeViaPipe(useOnDevice = true, pcm16Audio = pcm16Audio, format = format)
     }
 
+    private suspend fun transcribeApi29To32Fallback(format: AudioFormatConfig): Result<String> {
+        val discoveredSttDir = LocalSttBackendRegistry.discoverModelDir(context)
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            return Result.failure(
+                IllegalStateException(
+                    "Android 10-12 fallback unavailable: no SpeechRecognizer service and no local STT backend " +
+                        "(place whisper/Sherpa-ONNX weights in ${discoveredSttDir?.absolutePath ?: "files/stt"})"
+                )
+            )
+        }
+        val hasMicPerm = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasMicPerm) {
+            return Result.failure(
+                IllegalStateException(
+                    "Android 10-12 robot PCM STT requires local STT weights in files/stt or RECORD_AUDIO permission for platform fallback"
+                )
+            )
+        }
+
+        val recognizerRef = AtomicReference<SpeechRecognizer?>(null)
+        return try {
+            withTimeoutOrNull(12_000L) {
+                withContext(Dispatchers.Main.immediate) {
+                    val created = SpeechRecognizer.createSpeechRecognizer(context)
+                    recognizerRef.set(created)
+                    suspendCancellableCoroutine<Result<String>> { cont ->
+                        var lastPartial = ""
+                        created.setRecognitionListener(object : RecognitionListener {
+                            override fun onReadyForSpeech(params: Bundle?) = Unit
+                            override fun onBeginningOfSpeech() = Unit
+                            override fun onRmsChanged(rmsdB: Float) = Unit
+                            override fun onBufferReceived(buffer: ByteArray?) = Unit
+                            override fun onEndOfSpeech() = Unit
+                            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                            override fun onPartialResults(partialResults: Bundle?) {
+                                val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                                if (p.isNotBlank()) lastPartial = p
+                            }
+                            override fun onResults(results: Bundle?) {
+                                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty().ifBlank { lastPartial }
+                                if (cont.isActive) cont.resume(Result.success(text))
+                            }
+                            override fun onError(error: Int) {
+                                if (!cont.isActive) return
+                                if (lastPartial.isNotBlank()) {
+                                    cont.resume(Result.success(lastPartial))
+                                } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                                    cont.resume(Result.success(""))
+                                } else {
+                                    cont.resume(Result.failure(IllegalStateException("Android 10-12 SpeechRecognizer fallback error=$error")))
+                                }
+                            }
+                        })
+                        cont.invokeOnCancellation { runCatching { created.cancel() } }
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            val langTag = format.languageTag.ifBlank { Locale.getDefault().toLanguageTag() }
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                        }
+                        created.startListening(intent)
+                    }
+                }
+            } ?: Result.failure(IllegalStateException("Android 10-12 SpeechRecognizer fallback timed out"))
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                runCatching { recognizerRef.getAndSet(null)?.destroy() }
+            }
+        }
+    }
+
+    private inner class PipeStreamingSpeechSession(
+        private val useOnDevice: Boolean,
+        private val format: AudioFormatConfig
+    ) : StreamingSpeechSession {
+        private val pipe = runCatching { ParcelFileDescriptor.createPipe() }.getOrNull()
+        private val readPfd = pipe?.get(0)
+        private val writePfd = pipe?.get(1)
+        private val outStream = writePfd?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
+        private val audioQueue = kotlinx.coroutines.channels.Channel<ByteArray>(capacity = kotlinx.coroutines.channels.Channel.UNLIMITED)
+        private val recognitionFinished = CompletableDeferred<Result<String>>()
+        private val readySignal = CompletableDeferred<Unit>()
+        private val recognizerRef = AtomicReference<SpeechRecognizer?>(null)
+        private val capturedPartial = AtomicReference("")
+        private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        private val writerJob = ioScope.launch {
+            if (outStream == null) {
+                recognitionFinished.complete(Result.failure(IllegalStateException("Failed to create audio pipe")))
+                return@launch
+            }
+            runCatching {
+                withTimeoutOrNull(600L) { readySignal.await() }
+                outStream.use { out ->
+                    for (chunk in audioQueue) {
+                        if (recognitionFinished.isCompleted) break
+                        if (chunk.isNotEmpty()) {
+                            out.write(chunk)
+                            out.flush()
+                        }
+                    }
+                    // Tiny 80 ms silence tail + immediate EOF so SODA/Google finalizes without 900 ms padding
+                    if (!recognitionFinished.isCompleted) {
+                        val tailBytes = (format.sampleRateHz * format.channels * 2 * 80) / 1000
+                        out.write(ByteArray(tailBytes))
+                        out.flush()
+                    }
+                }
+            }.onFailure {
+                runCatching { writePfd?.close() }
+            }
+        }
+
+        private val recognizerJob = ioScope.launch {
+            if (readPfd == null) return@launch
+            withContext(Dispatchers.Main.immediate) {
+                val created = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(context)
+                }
+                recognizerRef.set(created)
+                created.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        if (!readySignal.isCompleted) readySignal.complete(Unit)
+                    }
+                    override fun onBeginningOfSpeech() = Unit
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() = Unit
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                        if (p.isNotBlank()) capturedPartial.set(p)
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                            .ifBlank { capturedPartial.get() }
+                        if (!recognitionFinished.isCompleted) recognitionFinished.complete(Result.success(text))
+                    }
+                    override fun onError(error: Int) {
+                        if (useOnDevice && (error == 13 || error == 12)) {
+                            unsupportedOnDeviceTags.add(format.languageTag)
+                        }
+                        val partial = capturedPartial.get()
+                        val res = when {
+                            partial.isNotBlank() -> Result.success(partial)
+                            error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                                Result.success("")
+                            error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                                Result.failure(IllegalStateException("Allow Microphone permission in Talk to transcribe voice"))
+                            else -> Result.failure(IllegalStateException("SpeechRecognizer error code=$error"))
+                        }
+                        if (!recognitionFinished.isCompleted) recognitionFinished.complete(res)
+                    }
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    val langTag = format.languageTag.ifBlank { Locale.getDefault().toLanguageTag() }
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    if (!useOnDevice) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readPfd)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, format.channels)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, format.sampleRateHz)
+                    }
+                }
+                created.startListening(intent)
+            }
+        }
+
+        override fun feedPcm16(pcm16Bytes: ByteArray) {
+            if (!closed.get() && pcm16Bytes.isNotEmpty()) {
+                audioQueue.trySend(pcm16Bytes.copyOf())
+            }
+        }
+
+        override suspend fun finishAndAwaitTranscript(): Result<String> {
+            if (closed.compareAndSet(false, true)) {
+                audioQueue.close()
+            }
+            return try {
+                withTimeoutOrNull(12_000L) {
+                    recognitionFinished.await()
+                } ?: capturedPartial.get().trim().takeIf { it.isNotBlank() }?.let {
+                    Result.success(it)
+                } ?: Result.failure(IllegalStateException("Streaming speech recognition timed out"))
+            } finally {
+                cleanup()
+            }
+        }
+
+        override fun cancel() {
+            if (closed.compareAndSet(false, true)) {
+                audioQueue.close()
+            }
+            if (!recognitionFinished.isCompleted) {
+                recognitionFinished.complete(Result.success(""))
+            }
+            ioScope.launch { cleanup() }
+        }
+
+        private suspend fun cleanup() {
+            writerJob.cancel()
+            recognizerJob.cancel()
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                runCatching { recognizerRef.getAndSet(null)?.destroy() }
+                runCatching { readPfd?.close() }
+                runCatching { writePfd?.close() }
+            }
+        }
+    }
+
     private suspend fun transcribeViaPipe(
         useOnDevice: Boolean,
         pcm16Audio: ByteArray,
@@ -185,35 +502,26 @@ class AndroidSpeechToTextEngine @Inject constructor(
         val recognitionFinished = CompletableDeferred<Unit>()
         val recognizerRef = AtomicReference<SpeechRecognizer?>(null)
         val capturedPartial = AtomicReference("")
-        val bytesPerSecond = (format.sampleRateHz * format.channels * 2).coerceAtLeast(1)
-        val audioDurationMs = (pcm16Audio.size * 1000L) / bytesPerSecond
-        val totalTimeoutMs = maxOf(22_000L, audioDurationMs + 10_000L)
+        val totalTimeoutMs = 15_000L
 
         val writerJob = ioScope.launch {
             runCatching {
-                withTimeoutOrNull(800L) { readySignal.await() }
+                withTimeoutOrNull(600L) { readySignal.await() }
                 ParcelFileDescriptor.AutoCloseOutputStream(writePfd).use { out ->
-                    val frameBytes = (format.sampleRateHz * format.channels * 2 * 20) / 1000 // 640B = 20ms at 16kHz
-                    repeat(10) { // 200ms leading silence
-                        if (recognitionFinished.isCompleted) return@use
-                        out.write(ByteArray(frameBytes))
-                        out.flush()
-                        delay(20L)
-                    }
+                    // Write pre-captured audio immediately in 4 KB chunks (no artificial 1x delay(20L) replay)
+                    val chunkBytes = 4096
                     var offset = 0
                     while (offset < pcm16Audio.size && !recognitionFinished.isCompleted) {
-                        val end = minOf(offset + frameBytes, pcm16Audio.size)
+                        val end = minOf(offset + chunkBytes, pcm16Audio.size)
                         out.write(pcm16Audio, offset, end - offset)
-                        out.flush()
                         offset = end
-                        delay(20L)
                     }
-                    repeat(35) { // 700ms trailing silence, then close pipe so SODA/Google finalizes immediately
-                        if (recognitionFinished.isCompleted) return@use
-                        out.write(ByteArray(frameBytes))
-                        out.flush()
-                        delay(20L)
+                    // Tiny 80 ms trailing silence + immediate EOF close so recognizer finalizes right away
+                    if (!recognitionFinished.isCompleted) {
+                        val tailBytes = (format.sampleRateHz * format.channels * 2 * 80) / 1000
+                        out.write(ByteArray(tailBytes))
                     }
+                    out.flush()
                 }
             }.onFailure {
                 runCatching { writePfd.close() }
@@ -444,11 +752,14 @@ class AndroidTextToSpeechEngine @Inject constructor(
         }
     }
 
-    override suspend fun speakLocally(text: String): Result<Unit> {
+    override suspend fun speakLocally(text: String): Result<Unit> = speakLocally(text, flush = true)
+
+    override suspend fun speakLocally(text: String, flush: Boolean): Result<Unit> {
         if (text.isBlank()) return Result.success(Unit)
         val instance = ensureInitialized().getOrElse { return Result.failure(it) }
         applyTtsLocale(instance, preferredLanguageTag)
         val utteranceId = UUID.randomUUID().toString()
+        val queueMode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
 
         return suspendCancellableCoroutine { cont ->
             _isSpeaking.value = true
@@ -495,7 +806,7 @@ class AndroidTextToSpeechEngine @Inject constructor(
                 stop()
             }
 
-            val queued = instance.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+            val queued = instance.speak(text, queueMode, Bundle(), utteranceId)
             if (queued != TextToSpeech.SUCCESS) {
                 _isSpeaking.value = false
                 if (cont.isActive) {

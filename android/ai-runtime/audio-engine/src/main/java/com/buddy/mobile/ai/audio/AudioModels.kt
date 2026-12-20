@@ -26,7 +26,8 @@ data class AudioFormatConfig(
     val channels: Int = 1,
     val bitsPerSample: Int = 16,
     val frameDurationMs: Int = 20,
-    val languageTag: String = "en-US"
+    val languageTag: String = "en-US",
+    val codec: String = "pcm_s16le"
 ) {
     init {
         require(sampleRateHz > 0) { "sampleRateHz must be positive" }
@@ -68,7 +69,10 @@ enum class AudioPipelineState {
 sealed interface AudioPipelineEvent {
     data class StateChanged(val state: AudioPipelineState) : AudioPipelineEvent
     data class VadEvent(val robotId: String, val decision: VadDecision) : AudioPipelineEvent
-    data class TranscriptReady(val robotId: String, val text: String, val isFinal: Boolean) : AudioPipelineEvent
+    data class TranscriptReady(
+        val robotId: String, val text: String, val isFinal: Boolean,
+        val speechStartedAtMs: Long? = null
+    ) : AudioPipelineEvent
     data class BargeInTriggered(val robotId: String, val reason: String) : AudioPipelineEvent
     data class OutboundRobotAudioFrame(val robotId: String, val frame: BinaryAudioFrame) : AudioPipelineEvent
     data class StreamError(val robotId: String, val message: String) : AudioPipelineEvent

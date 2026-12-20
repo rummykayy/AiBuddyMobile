@@ -4,8 +4,19 @@ import com.buddy.mobile.connectivity.protocol.RobotCommandPayload
 import com.buddy.mobile.core.common.AiExecutionMode
 import com.buddy.mobile.core.common.AllowlistedRobotAction
 import com.buddy.mobile.core.common.BuddyLimits
+import com.buddy.mobile.core.database.MemoryCategory
+import com.buddy.mobile.core.database.MemoryRecord
+import com.buddy.mobile.core.database.MemoryRepository
+import com.buddy.mobile.core.database.MemorySyncQueueEntity
+import com.buddy.mobile.core.database.PersistedRobotRecord
+import com.buddy.mobile.core.database.PersistedTurnRecord
+import com.buddy.mobile.core.database.RemoteMemoryChange
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -224,6 +235,16 @@ class RobotManagerAndRouterTest {
         assertTrue(cmdRes.dispatched)
         assertEquals(0, local.generateCalls)
         assertEquals("turn_left", dispatcher.commands.first().second.action)
+
+        // Verify natural English & Tamil car voice commands also dispatch directly
+        val fwdRes = router.route(ConversationInput("robot-A", "come here")) as ConversationRouteResult.AllowlistedCommandExecuted
+        assertEquals(AllowlistedRobotAction.FORWARD, fwdRes.action)
+
+        val tamilFwd = router.route(ConversationInput("robot-A", "முன்னாடி போ")) as ConversationRouteResult.AllowlistedCommandExecuted
+        assertEquals(AllowlistedRobotAction.FORWARD, tamilFwd.action)
+
+        val tamilStop = router.route(ConversationInput("robot-A", "நிறுத்து")) as ConversationRouteResult.SafetyCommandExecuted
+        assertEquals(AllowlistedRobotAction.STOP, tamilStop.action)
     }
 
     @Test
@@ -282,5 +303,105 @@ class RobotManagerAndRouterTest {
         assertEquals(AiExecutionMode.ESP32_OFFLINE_FALLBACK, r3.executionMode)
         assertTrue(r3.fallbackUsed)
         assertEquals(1, esp32.calls)
+    }
+
+    @Test
+    fun sentenceChunker_splitsOnSentenceAndClauseBoundariesAfterThreshold() {
+        val chunker = SentenceChunker()
+        val out = mutableListOf<String>()
+        listOf("Hello", " there,", " I", " am", " Buddy.", " How", " are", " you", " today?").forEach { tok ->
+            out += chunker.appendToken(tok)
+        }
+        chunker.flush()?.let { out += it }
+        assertEquals(listOf("Hello there, I am Buddy.", "How are you today?"), out)
+    }
+
+    @Test
+    fun routeStreaming_emitsSentenceChunksBeforeCompletion() = runTest {
+        val manager = RobotManager()
+        manager.pairRobot("robot-A", "Buddy A")
+        val streamingGateway = object : LocalInferenceGateway {
+            override val isLocalModelReady: Boolean = true
+            override suspend fun generate(robotId: String, prompt: String, contextTurns: List<ConversationTurn>) =
+                Result.success("First part here. Second part here!")
+            override fun generateStream(robotId: String, prompt: String, contextTurns: List<ConversationTurn>) = flow {
+                listOf("First", " part", " here.", " Second", " part", " here!").forEach {
+                    emit(LocalGenerationEvent.Token(it))
+                }
+                emit(LocalGenerationEvent.Completed("First part here. Second part here!"))
+            }
+            override fun cancelRobotGeneration(robotId: String) = Unit
+        }
+        val router = createRouter(robotManager = manager, local = FakeLocalGateway())
+        val customRouter = ConversationRouter(
+            robotManager = manager,
+            commandParser = SafetyAndAllowlistCommandParser(),
+            commandDispatcher = FakeDispatcher(),
+            localInferenceGateway = streamingGateway,
+            cloudLiveGateway = FakeCloudGateway(),
+            networkStatusProvider = object : NetworkStatusProvider { override fun isOnline() = false },
+            cloudQuotaAuthorizer = object : CloudQuotaAuthorizer { override suspend fun isAuthorizedAndQuotaAvailable(accountId: String) = false },
+            complexityClassifier = DefaultQueryComplexityClassifier(),
+            esp32OfflineGateway = FakeEsp32Fallback()
+        )
+        assertNotEquals(router, customRouter)
+
+        val chunks = mutableListOf<String>()
+        var completed: ConversationRouteResult? = null
+        customRouter.routeStreaming(ConversationInput("robot-A", "Tell me two things")).collect { ev ->
+            when (ev) {
+                is ConversationStreamEvent.SentenceChunk -> chunks.add(ev.sentence)
+                is ConversationStreamEvent.Completed -> completed = ev.result
+            }
+        }
+        assertEquals(listOf("First part here.", "Second part here!"), chunks)
+        assertTrue(completed is ConversationRouteResult.AiReply)
+    }
+
+    @Test
+    fun robotManager_hydratesPersistedRobotsAndTurnsFromMemoryRepository() = runTest {
+        val persistedRobots = mutableListOf(
+            PersistedRobotRecord(
+                robotId = "buddy-persisted-1",
+                displayName = "Desk Buddy",
+                accountId = "local",
+                sessionId = "sess-saved-1",
+                aiMode = AiExecutionMode.LOCAL_QWEN.name,
+                preferredAudioSource = "ROBOT_MIC_WIFI",
+                preferredAudioSink = "ROBOT_SPEAKER_WIFI",
+                lastSeenEpochMs = 1000L
+            )
+        )
+        val persistedTurns = mutableListOf(
+            PersistedTurnRecord("m1", "buddy-persisted-1", "local", "sess-saved-1", TurnRole.USER.name, "Hi", AiExecutionMode.LOCAL_QWEN.name, 1001L),
+            PersistedTurnRecord("m2", "buddy-persisted-1", "local", "sess-saved-1", TurnRole.ASSISTANT.name, "Hello!", AiExecutionMode.LOCAL_QWEN.name, 1002L)
+        )
+        val fakeRepo = object : MemoryRepository {
+            override fun observeRobotMemories(accountId: String, robotId: String): Flow<List<MemoryRecord>> = flowOf(emptyList())
+            override suspend fun getRobotMemories(accountId: String, robotId: String): List<MemoryRecord> = emptyList()
+            override fun observeAccountPreferences(accountId: String): Flow<List<MemoryRecord>> = flowOf(emptyList())
+            override fun observePendingSyncCount(accountId: String): Flow<Int> = flowOf(0)
+            override suspend fun saveMemory(accountId: String, robotId: String?, category: MemoryCategory, content: String, memoryId: String?, sourceSummary: String?) = error("unused")
+            override suspend fun deleteMemory(accountId: String, robotId: String?, memoryId: String) = error("unused")
+            override suspend fun deleteAllRobotMemories(accountId: String, robotId: String) = Result.success(0)
+            override suspend fun deleteAllAccountMemories(accountId: String) = Result.success(0)
+            override suspend fun applyRemoteChange(accountId: String, remote: RemoteMemoryChange) = error("unused")
+            override suspend fun getPendingSyncEvents(accountId: String, limit: Int): List<MemorySyncQueueEntity> = emptyList()
+            override suspend fun markSyncEventCompleted(accountId: String, eventId: String, syncedMemoryVersion: Long?) {}
+            override suspend fun markSyncEventFailed(accountId: String, eventId: String, error: String, backoffMs: Long) {}
+            override suspend fun purgeSyncedTombstones(olderThanEpochMs: Long): Int = 0
+            override suspend fun getPairedRobots(accountId: String): List<PersistedRobotRecord> =
+                if (accountId == "local") persistedRobots else emptyList()
+            override suspend fun getRecentConversationTurns(accountId: String, robotId: String, limit: Int): List<PersistedTurnRecord> =
+                persistedTurns.filter { it.robotId == robotId && it.accountId == accountId }
+        }
+
+        val manager = RobotManager(fakeRepo)
+        manager.hydrateFromDatabase()
+
+        val restored = manager.getSessionState("buddy-persisted-1")
+        assertTrue(restored != null)
+        assertEquals("Desk Buddy", restored?.displayName)
+        assertEquals(2, manager.getContextTurns("buddy-persisted-1").size)
     }
 }

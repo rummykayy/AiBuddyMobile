@@ -18,12 +18,12 @@ data class BuddySettings(
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
     val enableWakeWord: Boolean = true,
     val enableWebSearchGrounding: Boolean = true,
-    val enableLaptopTraceStream: Boolean = true,
+    val enableLaptopTraceStream: Boolean = false,
     val laptopTraceUrl: String = "http://192.168.18.9:8787",
     val streamRawAudioToCloud: Boolean = false,
     val enableGeminiLiveWhenAuthorized: Boolean = true,
     val wifiOnlyModelDownloads: Boolean = true,
-    val allowDevPlaintextWs: Boolean = true
+    val allowDevPlaintextWs: Boolean = false
 )
 
 @Singleton

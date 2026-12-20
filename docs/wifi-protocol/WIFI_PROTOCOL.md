@@ -2,7 +2,7 @@
 
 ## Transport Profiles
 - **Production Profile (`wss://`):** TLS-encrypted WebSocket with pinned robot device certificate or PSK.
-- **Local Dev / Memory-Constrained Profile (`ws://`):** Available ONLY when explicitly enabled in debug/mock profiles or if ESP32-S3 Mini free SRAM cannot sustain simultaneous mbedTLS + BLE + audio buffers (in which case application-layer HMAC/encryption envelopes are required).
+- **Local Dev / Memory-Constrained Profile (`ws://`):** Available ONLY when explicitly enabled in debug/mock profiles (`src/debug/` manifest & `allowDevPlaintextWs`) or when ESP32-S3-N16R8 TLS is disabled in local LAN dev builds (in which case application-layer session token validation & `DuplicateMessageGuard` apply).
 - **Audio Frames:** Binary WebSocket frames (never JSON/base64) with a compact 16-byte binary header (`magic`, `version`, `flags`, `sequence`, `timestamp_ms`, `payload_len`) followed by raw PCM/Opus bytes.
 - **Discovery:** mDNS (`_buddy-robot._tcp.local.`) for local IP resolution only; NEVER used for authentication.
 - **BLE Handoff:** Once Wi-Fi WebSocket `session.start` succeeds, BLE may optionally remain connected for low-power fallback or disconnect to reclaim ESP32-S3 SRAM/radio airtime (configurable per firmware capability).

@@ -59,10 +59,17 @@ interface BuddyCloudApi {
     suspend fun getModelDownloadUrl(modelId: String): Result<ModelDownloadUrlResponseDto>
 
     suspend fun getUsageSummary(): Result<UsageSummaryDto>
-    suspend fun recordUsageEvent(request: UsageEventRequestDto): Result<UsageSummaryDto>
+    suspend fun recordUsageEvent(request: UsageEventRequestDto): Result<UsageEventOutDto>
     suspend fun getCurrentSubscription(): Result<SubscriptionDto>
     suspend fun updateSubscriptionPlan(tier: String): Result<SubscriptionDto>
     suspend fun issueCloudAiSessionToken(request: CloudAiSessionTokenRequestDto): Result<CloudAiSessionTokenResponseDto>
+
+    suspend fun pairRobot(request: PairRobotRequestDto): Result<RobotOutDto> =
+        Result.failure(UnsupportedOperationException("pairRobot not implemented"))
+
+    suspend fun listRobots(): Result<List<RobotOutDto>> = Result.success(emptyList())
+
+    suspend fun unpairRobot(robotId: String): Result<Unit> = Result.success(Unit)
 }
 
 @Singleton
@@ -173,7 +180,7 @@ class OkHttpBuddyCloudClient @Inject constructor(
     override suspend fun getUsageSummary(): Result<UsageSummaryDto> =
         getJson("/api/v1/usage/summary")
 
-    override suspend fun recordUsageEvent(request: UsageEventRequestDto): Result<UsageSummaryDto> =
+    override suspend fun recordUsageEvent(request: UsageEventRequestDto): Result<UsageEventOutDto> =
         postJson("/api/v1/usage/events", request)
 
     override suspend fun getCurrentSubscription(): Result<SubscriptionDto> =
@@ -186,6 +193,15 @@ class OkHttpBuddyCloudClient @Inject constructor(
         request: CloudAiSessionTokenRequestDto
     ): Result<CloudAiSessionTokenResponseDto> =
         postJson("/api/v1/cloud-ai/session-token", request)
+
+    override suspend fun pairRobot(request: PairRobotRequestDto): Result<RobotOutDto> =
+        postJson("/api/v1/devices/robots/pair", request)
+
+    override suspend fun listRobots(): Result<List<RobotOutDto>> =
+        getJson("/api/v1/devices/robots")
+
+    override suspend fun unpairRobot(robotId: String): Result<Unit> =
+        deleteUnit("/api/v1/devices/robots/$robotId")
 
     private fun saveTokenPair(dto: TokenPairResponseDto) {
         val expiresAtEpochMs = System.currentTimeMillis() + (dto.expiresIn * 1_000L)

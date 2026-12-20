@@ -51,11 +51,11 @@
 
     <section class="card">
       <h2>2. Robots, Models &amp; Memory Sync</h2>
-      <label>Robot ID</label>
+      <label>Robot UID</label>
       <input id="robotId" value="buddy-mock-s3-001" />
       <div class="row">
-        <button onclick="registerRobot()">Register Robot</button>
-        <button class="secondary" onclick="apiGet('/api/v1/robots', 'cloudOut')">List Robots</button>
+        <button onclick="registerRobot()">Pair Robot</button>
+        <button class="secondary" onclick="apiGet('/api/v1/devices/robots', 'cloudOut')">List Robots</button>
       </div>
       <div class="row">
         <button class="secondary" onclick="apiGet('/api/v1/models/catalogue', 'cloudOut')">Model Catalogue</button>
@@ -71,16 +71,19 @@
     </section>
 
     <section class="card">
-      <h2>3. Mock ESP32-S3 WebSocket Robot</h2>
-      <label>WebSocket URL (mock_buddy_robot.py)</label>
+      <h2>3. ESP32-S3-N16R8 / Mock WebSocket Robot</h2>
+      <label>WebSocket URL (ESP32-S3 or mock_buddy_robot.py)</label>
       <input id="wsUrl" value="ws://127.0.0.1:8765" />
       <div class="row">
         <button class="ok" onclick="wsConnect()">Connect</button>
         <button class="secondary" onclick="wsDisconnect()">Disconnect</button>
       </div>
       <div class="row">
-        <button onclick="wsCommand('nod')">Nod</button>
         <button onclick="wsCommand('forward')">Forward</button>
+        <button onclick="wsCommand('backward')">Backward</button>
+        <button onclick="wsCommand('turn_left')">Left</button>
+        <button onclick="wsCommand('turn_right')">Right</button>
+        <button onclick="wsCommand('nod')">Nod</button>
         <button class="danger" onclick="wsCommand('stop', 'safety')">E-STOP</button>
         <button class="secondary" onclick="wsHeartbeat()">Heartbeat</button>
       </div>
@@ -122,18 +125,27 @@ async function apiGet(path, targetId) {
   log(targetId, { status: res.status, body: await res.json() });
 }
 
+let cloudRobotId = '';
+
 async function registerRobot() {
-  const robotId = document.getElementById('robotId').value;
-  const res = await fetch('/api/v1/robots/register', {
+  const robotUid = document.getElementById('robotId').value;
+  const res = await fetch('/api/v1/devices/robots/pair', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + accessToken },
-    body: JSON.stringify({ robot_id: robotId, display_name: 'Buddy Pilot S3', firmware_version: '0.1.0-mock' })
+    body: JSON.stringify({
+      robot_uid: robotUid,
+      name: 'Buddy N16R8',
+      firmware_version: '1.0.0-n16r8',
+      pairing_proof: 'laptop-bench-pairing-proof'
+    })
   });
-  log('cloudOut', { status: res.status, body: await res.json() });
+  const body = await res.json();
+  if (body.robot_id) cloudRobotId = body.robot_id;
+  log('cloudOut', { status: res.status, body });
 }
 
 async function createMemory() {
-  const robotId = document.getElementById('robotId').value;
+  const robotId = cloudRobotId || document.getElementById('robotId').value;
   const content = document.getElementById('memText').value;
   const res = await fetch('/api/v1/memory', {
     method: 'POST',
@@ -141,9 +153,8 @@ async function createMemory() {
     body: JSON.stringify({
       memory_id: crypto.randomUUID(),
       robot_id: robotId,
-      category: 'long_term',
-      content,
-      version: 1
+      category: 'LONG_TERM',
+      content
     })
   });
   log('cloudOut', { status: res.status, body: await res.json() });

@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
@@ -30,7 +32,8 @@ import javax.inject.Singleton
 
 /**
  * Coordinates explicit audio routing (Robot Mic/Speaker over Wi-Fi vs Phone Mic/Speaker),
- * frame-level VAD, on-device STT/TTS, jitter buffering, and low-latency barge-in cancellation.
+ * frame-level VAD, streaming on-device STT/TTS, optional Opus framing, jitter buffering,
+ * and low-latency barge-in cancellation.
  */
 @Singleton
 class AudioPipeline(
@@ -38,14 +41,37 @@ class AudioPipeline(
     private val sttEngine: SpeechToTextEngine,
     private val ttsEngine: TextToSpeechEngine,
     private val jitterBuffer: AudioJitterBuffer = BoundedAudioJitterBuffer(),
-    dispatcher: CoroutineDispatcher = Dispatchers.Default
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val opusCodec: BuddyAudioCodec = AndroidMediaCodecOpusCodec()
 ) {
     @Inject
     constructor(
         vad: VoiceActivityDetector,
         sttEngine: SpeechToTextEngine,
         ttsEngine: TextToSpeechEngine
-    ) : this(vad, sttEngine, ttsEngine, BoundedAudioJitterBuffer(), Dispatchers.Default)
+    ) : this(
+        vad = vad,
+        sttEngine = sttEngine,
+        ttsEngine = ttsEngine,
+        jitterBuffer = BoundedAudioJitterBuffer(),
+        dispatcher = Dispatchers.Default,
+        opusCodec = AndroidMediaCodecOpusCodec()
+    )
+
+    constructor(
+        vad: VoiceActivityDetector,
+        sttEngine: SpeechToTextEngine,
+        ttsEngine: TextToSpeechEngine,
+        jitterBuffer: AudioJitterBuffer,
+        dispatcher: CoroutineDispatcher
+    ) : this(
+        vad = vad,
+        sttEngine = sttEngine,
+        ttsEngine = ttsEngine,
+        jitterBuffer = jitterBuffer,
+        dispatcher = dispatcher,
+        opusCodec = AndroidMediaCodecOpusCodec()
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val utteranceLock = Any()
@@ -57,12 +83,18 @@ class AudioPipeline(
     private val outboundSequence = AtomicLong(0L)
     private var fallbackPeakRms = 0.0
 
+    @Volatile
+    private var activeStreamingStt: StreamingSpeechSession? = null
+
+    private var utteranceStartedAtMs: Long? = null
     private data class QueuedUtterance(
+        val startedAtMs: Long?,
         val robotId: String,
         val pcmBytes: ByteArray,
         val forceFinalize: Boolean,
         val routing: AudioRoutingConfig,
-        val meanRms: Double
+        val meanRms: Double,
+        val streamingSession: StreamingSpeechSession? = null
     )
 
     private val pendingUtterance = AtomicReference<QueuedUtterance?>(null)
@@ -89,14 +121,16 @@ class AudioPipeline(
     fun configureRouting(config: AudioRoutingConfig) {
         val current = _activeRouting.value
         if (current != null && current.robotId != config.robotId) {
-            // Only 1 active audio stream at a time; cleanly stop prior robot stream.
             stopStream()
         }
         check(BuddyLimits.MAX_ACTIVE_AUDIO_STREAMS == 1)
+        activeStreamingStt?.cancel()
+        activeStreamingStt = null
         vad.reset()
         jitterBuffer.clear()
         synchronized(utteranceLock) {
             utteranceBuffer.reset()
+            utteranceStartedAtMs = null
             preRollFrames.clear()
             fallbackSessionBuffer.reset()
             utteranceFrameRms.clear()
@@ -109,7 +143,7 @@ class AudioPipeline(
         BuddyTraceBus.record(
             category = TraceCategory.AUDIO_MIC,
             title = "Audio routing configured",
-            detail = "${config.source.name} -> ${config.sink.name} (${config.format.languageTag})",
+            detail = "${config.source.name} -> ${config.sink.name} (${config.format.languageTag}, codec=${config.format.codec})",
             robotId = config.robotId
         )
     }
@@ -117,11 +151,14 @@ class AudioPipeline(
     fun stopStream() {
         activeSpeechJob?.cancel()
         activeSpeechJob = null
+        activeStreamingStt?.cancel()
+        activeStreamingStt = null
         ttsEngine.stop()
         vad.reset()
         jitterBuffer.clear()
         synchronized(utteranceLock) {
             utteranceBuffer.reset()
+            utteranceStartedAtMs = null
             preRollFrames.clear()
             fallbackSessionBuffer.reset()
             utteranceFrameRms.clear()
@@ -134,14 +171,27 @@ class AudioPipeline(
 
     /**
      * Ingests a binary audio frame received from a robot over Wi-Fi WebSocket.
-     * Ignored unless active routing explicitly targets [robotId] with [AudioSource.ROBOT_MIC_WIFI].
+     * Supports both raw PCM16 and Opus (`BinaryAudioFrame.FLAG_OPUS = 0x02`).
      */
     suspend fun ingestRobotAudioFrame(robotId: String, frame: BinaryAudioFrame) {
         val routing = _activeRouting.value ?: return
         if (routing.robotId != robotId || routing.source != AudioSource.ROBOT_MIC_WIFI) {
             return
         }
-        processIncomingPcm(robotId, frame.audioBytes, forceFinalize = frame.isLastFrame, routing = routing)
+        val pcmBytes = if (frame.isOpus) {
+            if (frame.audioBytes.isEmpty()) {
+                ByteArray(0)
+            } else {
+                opusCodec.decodeFrame(
+                    encodedBytes = frame.audioBytes,
+                    sampleRateHz = routing.format.sampleRateHz,
+                    channels = routing.format.channels
+                ) ?: return
+            }
+        } else {
+            frame.audioBytes
+        }
+        processIncomingPcm(robotId, pcmBytes, forceFinalize = frame.isLastFrame, routing = routing)
     }
 
     /**
@@ -174,6 +224,9 @@ class AudioPipeline(
         }
 
         var reachedMaxCap = false
+        var liveSessionToFeed: StreamingSpeechSession? = null
+        val preRollSnapshot = ArrayList<ByteArray>()
+
         synchronized(utteranceLock) {
             if (decision.rmsEnergy > fallbackPeakRms) {
                 fallbackPeakRms = decision.rmsEnergy
@@ -183,8 +236,10 @@ class AudioPipeline(
             }
 
             if (decision.type == VadEventType.SPEECH_START) {
+                utteranceStartedAtMs = System.currentTimeMillis()
                 while (preRollFrames.isNotEmpty()) {
                     val pre = preRollFrames.removeFirst()
+                    preRollSnapshot.add(pre)
                     if (utteranceBuffer.size() < MAX_UTTERANCE_BYTES) {
                         utteranceBuffer.write(pre)
                     }
@@ -207,10 +262,30 @@ class AudioPipeline(
             }
         }
 
+        // Live streaming STT: start recognizer immediately on SPEECH_START and stream live PCM frames
+        if (sttEngine.supportsStreaming) {
+            if (decision.type == VadEventType.SPEECH_START && activeStreamingStt == null && !sttInFlight.get()) {
+                val created = sttEngine.beginStreamingSession(routing.format)
+                if (created != null) {
+                    activeStreamingStt = created
+                    for (pre in preRollSnapshot) {
+                        created.feedPcm16(pre)
+                    }
+                }
+            }
+            if (decision.speechActive || decision.type == VadEventType.SPEECH_START) {
+                liveSessionToFeed = activeStreamingStt
+                liveSessionToFeed?.feedPcm16(pcmBytes)
+            }
+        }
+
         if (decision.type == VadEventType.SPEECH_END || forceFinalize || reachedMaxCap) {
             var frameRmsSnapshot: List<Double> = emptyList()
             var diffRatioSnapshot: List<Double> = emptyList()
+            val startedAtMs: Long?
             val capturedAudio = synchronized(utteranceLock) {
+                startedAtMs = utteranceStartedAtMs
+                utteranceStartedAtMs = null
                 val vadBytes = utteranceBuffer.toByteArray()
                 utteranceBuffer.reset()
                 preRollFrames.clear()
@@ -232,7 +307,11 @@ class AudioPipeline(
                     ByteArray(0)
                 }
             }
-            if ((decision.type == VadEventType.SPEECH_END && capturedAudio.size >= 16_000) ||
+            val finishedStreamingSession = activeStreamingStt
+            activeStreamingStt = null
+
+            // Keep short wake phrases (320 ms at 16 kHz mono) subject to the same noise checks.
+            if ((decision.type == VadEventType.SPEECH_END && capturedAudio.size >= 10_240) ||
                 ((forceFinalize || reachedMaxCap) && capturedAudio.isNotEmpty())
             ) {
                 var meanRms = 0.0
@@ -241,6 +320,7 @@ class AudioPipeline(
                     val verdict = assessSpeechLikeness(frameRmsSnapshot, vad.noiseFloorEstimate, maxDiff)
                     meanRms = verdict.meanRms
                     if (!verdict.isSpeechLike) {
+                        finishedStreamingSession?.cancel()
                         if (verdict.reason == "flat_envelope") {
                             vad.reportNoSpeech(verdict.meanRms)
                         }
@@ -248,15 +328,16 @@ class AudioPipeline(
                     }
                 }
                 val item = QueuedUtterance(
+                    startedAtMs = startedAtMs,
                     robotId = robotId,
                     pcmBytes = capturedAudio,
                     forceFinalize = forceFinalize,
                     routing = routing,
-                    meanRms = meanRms
+                    meanRms = meanRms,
+                    streamingSession = finishedStreamingSession
                 )
                 if (!sttInFlight.compareAndSet(false, true)) {
-                    // Never drop user speech if a previous clip is finishing — overwrite pending slot with latest
-                    pendingUtterance.set(item)
+                    pendingUtterance.getAndSet(item)?.streamingSession?.cancel()
                     return
                 }
                 setState(AudioPipelineState.TRANSCRIBING)
@@ -266,7 +347,16 @@ class AudioPipeline(
                         while (nextItem != null) {
                             val current = nextItem
                             val sttStartMs = System.currentTimeMillis()
-                            val transcriptResult = sttEngine.transcribeUtterance(current.pcmBytes, current.routing.format)
+                            val transcriptResult = if (current.streamingSession != null) {
+                                val streamed = current.streamingSession.finishAndAwaitTranscript()
+                                if (streamed.isSuccess && !streamed.getOrNull().isNullOrBlank()) {
+                                    streamed
+                                } else {
+                                    sttEngine.transcribeUtterance(current.pcmBytes, current.routing.format)
+                                }
+                            } else {
+                                sttEngine.transcribeUtterance(current.pcmBytes, current.routing.format)
+                            }
                             val elapsedMs = System.currentTimeMillis() - sttStartMs
                             transcriptResult.fold(
                                 onSuccess = { text ->
@@ -275,11 +365,12 @@ class AudioPipeline(
                                         BuddyTraceBus.record(
                                             category = TraceCategory.STT,
                                             title = "STT Recognized",
-                                            detail = "lang=${current.routing.format.languageTag} bytes=${current.pcmBytes.size} elapsed=${elapsedMs}ms text=\"$text\"",
+                                            detail = "lang=${current.routing.format.languageTag} bytes=${current.pcmBytes.size} elapsed=${elapsedMs}ms",
                                             level = TraceLevel.INFO,
                                             robotId = current.robotId
                                         )
-                                        _events.tryEmit(AudioPipelineEvent.TranscriptReady(current.robotId, text, isFinal = true))
+                                        _events.tryEmit(AudioPipelineEvent.TranscriptReady(current.robotId, text,
+                                            isFinal = true, speechStartedAtMs = current.startedAtMs))
                                     } else if (current.forceFinalize) {
                                         BuddyTraceBus.record(
                                             category = TraceCategory.STT,
@@ -321,14 +412,17 @@ class AudioPipeline(
                         }
                     }
                 }
-            } else if (forceFinalize && routing.source == AudioSource.ROBOT_MIC_WIFI) {
-                BuddyTraceBus.record(
-                    category = TraceCategory.AUDIO_MIC,
-                    title = "ESP32 Mic stopped with silence",
-                    detail = "No voice energy crossed threshold during stream",
-                    level = TraceLevel.WARN,
-                    robotId = robotId
-                )
+            } else {
+                finishedStreamingSession?.cancel()
+                if (forceFinalize && routing.source == AudioSource.ROBOT_MIC_WIFI) {
+                    BuddyTraceBus.record(
+                        category = TraceCategory.AUDIO_MIC,
+                        title = "ESP32 Mic stopped with silence",
+                        detail = "No voice energy crossed threshold during stream",
+                        level = TraceLevel.WARN,
+                        robotId = robotId
+                    )
+                }
             }
         }
     }
@@ -338,8 +432,17 @@ class AudioPipeline(
      * Cancels any prior active playback and supports immediate [bargeIn] interruption.
      */
     fun speakResponse(robotId: String, text: String): Job? {
+        if (text.isBlank()) return null
+        return speakStreaming(robotId, flowOf(text))
+    }
+
+    /**
+     * True streaming TTS pipeline: synthesizes and streams each completed sentence from [sentences]
+     * to the phone or ESP32-S3 speaker immediately while the LLM continues generating subsequent sentences.
+     */
+    fun speakStreaming(robotId: String, sentences: Flow<String>): Job? {
         val routing = _activeRouting.value ?: return null
-        if (routing.robotId != robotId || text.isBlank()) return null
+        if (routing.robotId != robotId) return null
 
         activeSpeechJob?.cancel()
         ttsEngine.stop()
@@ -350,26 +453,74 @@ class AudioPipeline(
             ttsEngine.setLanguageTag(routing.format.languageTag)
             when (routing.sink) {
                 AudioSink.PHONE_SPEAKER -> {
-                    val result = ttsEngine.speakLocally(text)
-                    if (!isActive) return@launch
-                    result.onFailure { err ->
-                        _events.tryEmit(AudioPipelineEvent.StreamError(robotId, err.message ?: "Local TTS failed"))
+                    var isFirstChunk = true
+                    sentences.collect { sentence ->
+                        if (!isActive || sentence.isBlank()) return@collect
+                        val result = ttsEngine.speakLocally(sentence, flush = isFirstChunk)
+                        isFirstChunk = false
+                        if (!isActive) return@collect
+                        result.onFailure { err ->
+                            _events.tryEmit(AudioPipelineEvent.StreamError(robotId, err.message ?: "Local TTS failed"))
+                        }
                     }
                 }
 
                 AudioSink.ROBOT_SPEAKER_WIFI -> {
-                    val synthResult = ttsEngine.synthesizeToPcm(text, routing.format)
-                    if (!isActive) return@launch
-                    synthResult.fold(
-                        onSuccess = { pcmBytes ->
-                            emitChunkedRobotFrames(robotId, pcmBytes, routing.format)
-                        },
-                        onFailure = { err ->
-                            _events.tryEmit(
-                                AudioPipelineEvent.StreamError(robotId, err.message ?: "Robot TTS synthesis failed")
-                            )
+                    val synthesizedQueue = Channel<ByteArray>(capacity = 4)
+                    val producer = launch {
+                        try {
+                            sentences.collect { sentence ->
+                                if (!isActive || sentence.isBlank()) return@collect
+                                val synthResult = ttsEngine.synthesizeToPcm(sentence, routing.format)
+                                if (!isActive) return@collect
+                                synthResult.fold(
+                                    onSuccess = { pcmBytes ->
+                                        if (pcmBytes.isNotEmpty()) {
+                                            synthesizedQueue.send(pcmBytes)
+                                        }
+                                    },
+                                    onFailure = { err ->
+                                        _events.tryEmit(
+                                            AudioPipelineEvent.StreamError(
+                                                robotId,
+                                                err.message ?: "Robot TTS synthesis failed"
+                                            )
+                                        )
+                                    }
+                                )
+                            }
+                        } finally {
+                            synthesizedQueue.close()
                         }
-                    )
+                    }
+
+                    var emittedAnyFrame = false
+                    var sentLastFlag = false
+                    var frameIdx = 0L
+                    for (pcmBytes in synthesizedQueue) {
+                        if (!isActive) break
+                        val isFinalChunk = synthesizedQueue.isClosedForReceive
+                        frameIdx = emitChunkedRobotFrames(
+                            robotId = robotId,
+                            pcmBytes = pcmBytes,
+                            format = routing.format,
+                            startFrameIdx = frameIdx,
+                            markLastFrame = isFinalChunk
+                        )
+                        emittedAnyFrame = true
+                        if (isFinalChunk) sentLastFlag = true
+                    }
+                    producer.join()
+                    if (isActive && emittedAnyFrame && !sentLastFlag) {
+                        val endFrame = BinaryAudioFrame(
+                            flags = BinaryAudioFrame.FLAG_LAST_FRAME,
+                            streamIdHash = robotId.hashCode(),
+                            sequence = outboundSequence.incrementAndGet(),
+                            timestampMs = frameIdx * routing.format.frameDurationMs,
+                            audioBytes = ByteArray(0)
+                        )
+                        _events.emit(AudioPipelineEvent.OutboundRobotAudioFrame(robotId, endFrame))
+                    }
                 }
             }
             if (isActive && _activeRouting.value?.robotId == robotId) {
@@ -386,10 +537,13 @@ class AudioPipeline(
     fun bargeIn(robotId: String, reason: String = "user_barge_in") {
         activeSpeechJob?.cancel()
         activeSpeechJob = null
+        activeStreamingStt?.cancel()
+        activeStreamingStt = null
         ttsEngine.stop()
         jitterBuffer.clear()
         synchronized(utteranceLock) {
             utteranceBuffer.reset()
+            utteranceStartedAtMs = null
         }
         setState(AudioPipelineState.BARGE_IN_INTERRUPTED)
         _events.tryEmit(AudioPipelineEvent.BargeInTriggered(robotId, reason))
@@ -403,34 +557,49 @@ class AudioPipeline(
     private suspend fun emitChunkedRobotFrames(
         robotId: String,
         pcmBytes: ByteArray,
-        format: AudioFormatConfig
-    ) {
-        if (pcmBytes.isEmpty()) return
+        format: AudioFormatConfig,
+        startFrameIdx: Long = 0L,
+        markLastFrame: Boolean = true
+    ): Long {
+        if (pcmBytes.isEmpty()) return startFrameIdx
         val frameSize = format.bytesPerFrame
         val streamIdHash = robotId.hashCode()
+        val useOpus = format.codec.equals("opus", ignoreCase = true) && opusCodec.isAvailable
         var offset = 0
-        var frameIdx = 0L
+        var frameIdx = startFrameIdx
 
         while (offset < pcmBytes.size && currentCoroutineContext().isActive) {
             val end = minOf(offset + frameSize, pcmBytes.size)
             val chunk = pcmBytes.copyOfRange(offset, end)
-            val isLast = end >= pcmBytes.size
+            val isLastInChunk = end >= pcmBytes.size
+            val isLast = markLastFrame && isLastInChunk
             jitterBuffer.push(chunk)
             val buffered = jitterBuffer.pop() ?: chunk
+
+            val encodedOpus = if (useOpus) {
+                opusCodec.encodeFrame(buffered, format.sampleRateHz, format.channels)
+            } else {
+                null
+            }
+            val payloadBytes = encodedOpus ?: buffered
+            val flags = (if (isLast) BinaryAudioFrame.FLAG_LAST_FRAME else 0) or
+                (if (encodedOpus != null) BinaryAudioFrame.FLAG_OPUS else 0)
+
             val frame = BinaryAudioFrame(
-                flags = if (isLast) BinaryAudioFrame.FLAG_LAST_FRAME else 0,
+                flags = flags,
                 streamIdHash = streamIdHash,
                 sequence = outboundSequence.incrementAndGet(),
                 timestampMs = frameIdx * format.frameDurationMs,
-                audioBytes = buffered
+                audioBytes = payloadBytes
             )
             _events.emit(AudioPipelineEvent.OutboundRobotAudioFrame(robotId, frame))
             offset = end
             frameIdx++
-            if (!isLast && currentCoroutineContext().isActive) {
+            if (!isLastInChunk && currentCoroutineContext().isActive) {
                 delay(format.frameDurationMs.toLong())
             }
         }
+        return frameIdx
     }
 
     private fun setState(newState: AudioPipelineState) {
@@ -456,10 +625,6 @@ class AudioPipeline(
         val crest: Double
     )
 
-    /**
-     * Decides whether a VAD-flagged utterance looks like speech (clearly above the learned noise floor, speech-like
-     * loud/quiet envelope, and high-frequency voice/consonant presence) versus fan wind or steady hum.
-     */
     internal fun assessSpeechLikeness(
         frameRms: List<Double>,
         noiseFloor: Double,

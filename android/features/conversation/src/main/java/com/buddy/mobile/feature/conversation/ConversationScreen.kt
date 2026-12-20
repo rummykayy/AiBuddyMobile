@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,9 +35,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Speaker
@@ -110,8 +116,9 @@ fun ConversationRoute(
         onSelectSink = viewModel::setAudioSink,
         onDraftChange = viewModel::updateDraft,
         onTogglePreferCloud = viewModel::togglePreferCloud,
+        onWebChange = viewModel::setWebEnabled,
         onSend = viewModel::sendDraft,
-        onQuickCommand = viewModel::sendQuickCommand,
+        onDrive = viewModel::drive,
         onEmergencyStop = viewModel::triggerEmergencyStop,
         onBargeIn = viewModel::triggerBargeIn,
         onClearContext = viewModel::clearActiveRobotContext,
@@ -135,8 +142,9 @@ fun ConversationScreen(
     onSelectSink: (AudioSink) -> Unit,
     onDraftChange: (String) -> Unit,
     onTogglePreferCloud: (Boolean) -> Unit,
+    onWebChange: (Boolean) -> Unit,
     onSend: () -> Unit,
-    onQuickCommand: (String) -> Unit,
+    onDrive: (String, Int) -> Unit,
     onEmergencyStop: () -> Unit,
     onBargeIn: () -> Unit,
     onClearContext: () -> Unit,
@@ -156,6 +164,7 @@ fun ConversationScreen(
     val latestOnMicError by rememberUpdatedState(onMicError)
 
     var showControls by rememberSaveable { mutableStateOf(false) }
+    var showDrivePad by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     val speechRecognizer = remember(context) {
@@ -290,7 +299,15 @@ fun ConversationScreen(
         }
     }
 
-    LaunchedEffect(state.turns.size) {
+    LaunchedEffect(state.isWebSocketConnected) {
+        if (!state.isWebSocketConnected) showDrivePad = false
+    }
+
+    LaunchedEffect(state.turns.size, showControls, showDrivePad) {
+        if (showDrivePad || showControls) {
+            listState.scrollToItem(0)
+            return@LaunchedEffect
+        }
         if (state.turns.isNotEmpty()) {
             val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
             listState.animateScrollToItem(lastIdx)
@@ -319,104 +336,71 @@ fun ConversationScreen(
                         .padding(horizontal = horizontalPad, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = state.activeRobot?.displayName ?: "Buddy Talk",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                val audioColor = when (state.audioState) {
-                                    AudioPipelineState.SPEAKING -> MaterialTheme.colorScheme.secondary
-                                    AudioPipelineState.LISTENING,
-                                    AudioPipelineState.TRANSCRIBING -> MaterialTheme.colorScheme.tertiary
-                                    AudioPipelineState.BARGE_IN_INTERRUPTED -> MaterialTheme.colorScheme.error
-                                    AudioPipelineState.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                                ModeBadge(
-                                    label = state.audioState.name,
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = audioColor
-                                )
-                                ModeBadge(
-                                    label = if (state.isWebSocketConnected) "Robot Online" else "Phone / Offline",
-                                    containerColor = if (state.isWebSocketConnected) {
-                                        MaterialTheme.colorScheme.tertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    },
-                                    contentColor = if (state.isWebSocketConnected) {
-                                        MaterialTheme.colorScheme.onTertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                                Surface(
-                                    onClick = onToggleLanguage,
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.secondaryContainer
-                                ) {
-                                    Text(
-                                        text = if (state.language == BuddyLanguage.TAMIL) "தமிழ் (ta-IN)" else "EN (en-US)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                                if (state.webGroundingEnabled) {
-                                    ModeBadge(
-                                        label = "Web + Date",
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                                if (state.wakeWordEnabled) {
-                                    Surface(
-                                        onClick = onToggleWakeWordState,
-                                        shape = RoundedCornerShape(50),
-                                        color = if (state.isWakeWordConversationActive) {
-                                            MaterialTheme.colorScheme.tertiaryContainer
+                    val robot = state.activeRobot
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(robot?.displayName ?: "Buddy", style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val link = if (state.isWebSocketConnected) "Online" else "Offline"
+                            val signal = if (state.isWebSocketConnected) robot?.wifiRssi?.let { " · $it dBm" }.orEmpty() else ""
+                            val voice = when {
+                                !state.isWebSocketConnected && state.audioSource == AudioSource.ROBOT_MIC_WIFI -> "Reconnect in Pair"
+                                state.wakeWordEnabled && !state.isWakeWordConversationActive &&
+                                    state.audioSource == AudioSource.ROBOT_MIC_WIFI -> "Standby"
+                                else -> state.audioState.name.lowercase().replace('_', ' ')
+                            }
+                            Text("$link$signal · $voice",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = onToggleLanguage) {
+                            Text(if (state.language == BuddyLanguage.TAMIL) "தமிழ்" else "English")
+                        }
+                    }
+                    val model = if (state.preferCloud) "Cloud preferred" else "Local Qwen"
+                    val wake = when {
+                        state.audioSource == AudioSource.PHONE_MIC -> "Tap mic"
+                        !state.isWebSocketConnected -> "Robot mic offline"
+                        !state.wakeWordEnabled -> "Wake word off"
+                        state.isWakeWordConversationActive -> "Talk · 6s idle limit"
+                        else -> "Say “Hey Buddy”"
+                    }
+                    Text("$model  ·  $wake  ·  " + if (state.webGroundingEnabled) "Web on" else "Web off",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    if (robot?.safetyStopActive == true) {
+                        Text("Safety stop active. Once stationary and safe, tap BOOT on the ESP32 once. Wait for ESTOP CLEARED.", color = MaterialTheme.colorScheme.error)
+                    }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (state.isWebSocketConnected) {
+                                OutlinedButton(
+                                    onClick = { showControls = false; showDrivePad = !showDrivePad },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (showDrivePad) {
+                                            MaterialTheme.colorScheme.tertiary
                                         } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
+                                            MaterialTheme.colorScheme.outlineVariant
                                         }
-                                    ) {
-                                        Text(
-                                            text = if (state.isWakeWordConversationActive) {
-                                                "Buddy Active"
-                                            } else {
-                                                "Say \"Buddy\""
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (state.isWakeWordConversationActive) {
-                                                MaterialTheme.colorScheme.onTertiaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
+                                    )
+                                ) {
+                                    Icon(
+                                        Icons.Default.DirectionsCar,
+                                        contentDescription = null,
+                                        tint = if (showDrivePad) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Drive", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
                             OutlinedButton(
-                                onClick = { showControls = !showControls },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                onClick = { showDrivePad = false; showControls = !showControls },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 border = BorderStroke(
                                     1.dp,
                                     if (showControls) {
@@ -427,8 +411,13 @@ fun ConversationScreen(
                                 )
                             ) {
                                 Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (compactScreen) "Audio" else "Controls")
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    if (compactScreen) "Audio" else "Controls",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                                 Icon(
                                     if (showControls) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                     contentDescription = null,
@@ -437,29 +426,30 @@ fun ConversationScreen(
                             }
                             OutlinedButton(
                                 onClick = onBargeIn,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
                             ) {
                                 Icon(Icons.Default.VolumeOff, contentDescription = null, modifier = Modifier.size(16.dp))
                                 if (!compactScreen) {
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Mute")
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Mute", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                             Button(
                                 onClick = onEmergencyStop,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.error,
                                     contentColor = MaterialTheme.colorScheme.onError
                                 )
                             ) {
                                 Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("STOP")
+                                Spacer(Modifier.width(5.dp))
+                                Text("STOP", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                    }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -473,6 +463,9 @@ fun ConversationScreen(
                 contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (showDrivePad && state.isWebSocketConnected) {
+                    item(key = "drive") { DrivePanel(state, onDrive, onEmergencyStop) }
+                }
                 if (state.robots.size > 1) {
                     item(key = "robot_selector") {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -495,7 +488,7 @@ fun ConversationScreen(
                 // Always-visible 1-line audio summary + quick toggle
                 item(key = "audio_summary_strip") {
                     Surface(
-                        onClick = { showControls = !showControls },
+                        onClick = { showDrivePad = false; showControls = !showControls },
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -613,10 +606,15 @@ fun ConversationScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            TextButton(onClick = onClearContext) { Text("Clear Chat") }
                                             Switch(checked = state.preferCloud, onCheckedChange = onTogglePreferCloud)
                                         }
                                     }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Allow web searches", Modifier.weight(1f))
+                                        Switch(checked = state.webGroundingEnabled, onCheckedChange = onWebChange)
+                                    }
+                                    TextButton(onClick = onClearContext) { Text("Clear conversation context") }
+
                                 }
                             }
                         }
@@ -653,23 +651,6 @@ fun ConversationScreen(
                                 color = fg,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
-                        }
-                    }
-                }
-
-                if (state.isWebSocketConnected) {
-                    item(key = "quick_commands") {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(listOf("forward", "turn left", "turn right", "nod", "shake head")) { cmd ->
-                                AssistChip(
-                                    onClick = { onQuickCommand(cmd) },
-                                    label = { Text(cmd) },
-                                    colors = AssistChipDefaults.assistChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                        labelColor = MaterialTheme.colorScheme.primary
-                                    )
-                                )
-                            }
                         }
                     }
                 }
@@ -889,7 +870,7 @@ fun ConversationScreen(
                                 contentDescription = if (state.isMicListening) {
                                     "Stop listening"
                                 } else if (useRobotMic) {
-                                    "Speak via Robot Mic"
+                                    if (state.isWakeWordConversationActive) "Return to standby" else "Start conversation"
                                 } else {
                                     "Speak via Phone Mic"
                                 }
@@ -934,6 +915,43 @@ private data class BubbleColors(
     val badgeFg: Color,
     val label: String
 )
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DrivePanel(state: ConversationUiState, drive: (String, Int) -> Unit, stop: () -> Unit) {
+    var duration by rememberSaveable(state.activeRobot?.robotId) { mutableStateOf(250) }
+    val enabled = state.isWebSocketConnected && state.activeRobot?.safetyStopActive == false && state.activeRobot.motorPwmReady == true && state.driveStatus != "Sending..."
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Drive · one step per tap", style = MaterialTheme.typography.titleMedium)
+            Text(when (state.activeRobot?.motorPwmReady) {
+                true -> "Motor outputs configured"
+                false -> "Motor output fault · Drive disabled"
+                null -> "Motor output status unavailable"
+            }, style = MaterialTheme.typography.labelMedium)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                listOf(250, 500, 800).forEach { ms ->
+                    FilterChip(selected = duration == ms, onClick = { duration = ms }, label = { Text("$ms ms") })
+                }
+            }
+            Button({ drive("forward", duration) }, Modifier.fillMaxWidth().height(48.dp), enabled = enabled) { Text("Forward") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton({ drive("turn_left", duration) }, Modifier.weight(1f).height(48.dp),
+                    enabled = enabled, contentPadding = PaddingValues(0.dp)) { Text("Left") }
+                Button(stop, Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(0.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("STOP") }
+                OutlinedButton({ drive("turn_right", duration) }, Modifier.weight(1f).height(48.dp),
+                    enabled = enabled, contentPadding = PaddingValues(0.dp)) { Text("Right") }
+            }
+            OutlinedButton({ drive("backward", duration) }, Modifier.fillMaxWidth().height(48.dp), enabled = enabled) { Text("Reverse") }
+            OutlinedButton({ drive("shake_head", 640) }, Modifier.fillMaxWidth().height(48.dp), enabled = enabled) { Text("Dance / Spin · 640 ms") }
+            Text("Each move stops automatically. STOP locks the motors until you press BOOT on the robot.",
+                style = MaterialTheme.typography.bodySmall)
+            Text(state.driveStatus ?: "Keep the path clear. Wheel movement is not sensed.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
 
 @Composable
 private fun ModeBadge(

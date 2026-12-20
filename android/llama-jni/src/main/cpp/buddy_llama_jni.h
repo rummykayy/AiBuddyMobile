@@ -55,6 +55,13 @@ Java_com_buddy_mobile_llama_BuddyLlama_nativeStopGeneration(
 );
 
 JNIEXPORT void JNICALL
+Java_com_buddy_mobile_llama_BuddyLlama_nativeClearKvCache(
+    JNIEnv *env,
+    jobject thiz,
+    jlong handle
+);
+
+JNIEXPORT void JNICALL
 Java_com_buddy_mobile_llama_BuddyLlama_nativeUnloadModel(
     JNIEnv *env,
     jobject thiz,

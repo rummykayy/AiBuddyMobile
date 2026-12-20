@@ -19,7 +19,7 @@ This document maps the actual behavior of `com.buddy.mobile.ai` to Google Play C
 
 ## 3. Permissions Justification (Play Console)
 - `RECORD_AUDIO`: Explicit phone-mic voice input during active `BuddyRobotSessionService` sessions when the user selects `PHONE_MIC`.
-- `BLUETOOTH_SCAN` (`neverForLocation`) & `BLUETOOTH_CONNECT`: BLE discovery, challenge-response pairing, and encrypted Wi-Fi provisioning of ESP32-S3 Mini Buddy robots.
+- `BLUETOOTH_SCAN` (`neverForLocation`) & `BLUETOOTH_CONNECT`: BLE discovery, challenge-response pairing, and encrypted Wi-Fi provisioning of ESP32-S3-N16R8 Buddy robots.
 - `ACCESS_FINE_LOCATION` (`maxSdkVersion="30"`): Required by Android 10–11 OS for BLE scanning only; never used to track or transmit user location.
 - `FOREGROUND_SERVICE_CONNECTED_DEVICE` & `FOREGROUND_SERVICE_MICROPHONE`: User-visible, stoppable notification (`BuddyRobotSessionService`) active only during user-initiated robot sessions.
 - `POST_NOTIFICATIONS`: Displays the persistent stoppable foreground session notification on Android 13+.

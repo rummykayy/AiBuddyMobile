@@ -4,13 +4,13 @@
 
 ```
 +-----------------------------+        BLE GATT (Bootstrap/Control)        +-----------------------------+
-|     Android Smartphone      | <========================================> |       ESP32-S3 Mini         |
-|  (Primary Local AI Engine)  |                                            |    (Robot Controller)       |
+|     Android Smartphone      | <========================================> |      ESP32-S3-N16R8         |
+|  (Primary Local AI Engine)  |                                            |    (16MB Flash / 8MB PSRAM) |
 |                             |     Wi-Fi TLS WebSocket + Binary Audio     |                             |
-| - Jetpack Compose UI        | <========================================> | - Motors / Safety Guards    |
-| - RobotManager (<=5 robots) |                                            | - Sensors / Mic / Speaker   |
-| - llama.cpp JNI (Qwen GGUF) |                                            | - Existing Local Qwen       |
-| - Gemini Live Client        |                                            |   (Offline Fallback)        |
+| - Jetpack Compose UI        | <========================================> | - FreeRTOS Dual-Core Tasks  |
+| - RobotManager (<=5 robots) |                                            | - L298N PWM + E-STOP (GPIO0)|
+| - llama.cpp JNI (KV-reuse)  |                                            | - INMP441 I2S0 / MAX98357A  |
+| - Gemini Live Client (WS)   |                                            | - 400kHz HW I2C Cozmo OLED  |
 | - Room Local-First Memory   |                                            +-----------------------------+
 +--------------+--------------+
                |
@@ -44,4 +44,4 @@
 1. **Motor Safety Separation:** Motor control never waits on the LLM scheduler. Safety commands (`STOP`) bypass AI queues and are independently enforced by ESP32-S3 firmware.
 2. **Thread Isolation:** Native `llama.cpp` inference runs exclusively on a dedicated background native thread (`buddy-llama-native`), never on the Android main/UI thread.
 3. **Multi-Robot Isolation:** Each paired robot maintains its own `robot_id`, `session_id`, queue, audio stream state, and memory namespace.
-4. **ESP32-S3 Preservation:** Existing ESP32-S3 Mini local Qwen and Gemini Live capabilities remain intact as offline/standalone fallback; Android acts as an external high-capacity AI host.
+4. **ESP32-S3-N16R8 Resilience:** `firmware-integration/esp32-integration/buddy_esp32s3_bridge.ino` provides deterministic dual-core audio buffering (OPI PSRAM), local reaction chimes, non-blocking ultrasonic safety, and offline acknowledgment alongside Android's local Qwen and cloud Gemini Live modes.
