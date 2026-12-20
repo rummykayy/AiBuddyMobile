@@ -37,7 +37,7 @@ object WakeWordCoordinator {
 
     fun activateConversationWindow(
         nowMs: Long = System.currentTimeMillis(),
-        durationMs: Long = DEFAULT_CONVERSATION_WINDOW_MS
+        durationMs: Long = BuddyRuntimeConfig.prefs.value.robotMode.defaultWakeWindowMs
     ) {
         val prefs = BuddyRuntimeConfig.prefs.value
         val phase = if (prefs.enableWakeWord) {
@@ -56,7 +56,7 @@ object WakeWordCoordinator {
 
     fun refreshConversationWindowIfActive(
         nowMs: Long = System.currentTimeMillis(),
-        durationMs: Long = DEFAULT_CONVERSATION_WINDOW_MS
+        durationMs: Long = BuddyRuntimeConfig.prefs.value.robotMode.defaultWakeWindowMs
     ) {
         val prefs = BuddyRuntimeConfig.prefs.value
         if (!prefs.enableWakeWord) {

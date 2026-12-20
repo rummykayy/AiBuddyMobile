@@ -21,6 +21,7 @@ import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
 import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
 import com.buddy.mobile.core.common.BuddyConversationPhase
 import com.buddy.mobile.core.common.BuddyLanguage
+import com.buddy.mobile.core.common.MaviRobotMode
 import com.buddy.mobile.core.common.BuddyRuntimeConfig
 import com.buddy.mobile.core.common.BuddyTraceBus
 import com.buddy.mobile.core.common.TraceCategory
@@ -54,6 +55,7 @@ data class ConversationUiState(
     val isMicMuted: Boolean = false,
     val isWebSocketConnected: Boolean = false,
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
+    val robotMode: MaviRobotMode = MaviRobotMode.COMPANION,
     val webGroundingEnabled: Boolean = true,
     val wakeWordEnabled: Boolean = true,
     val isWakeWordConversationActive: Boolean = false,
@@ -123,6 +125,7 @@ class ConversationViewModel @Inject constructor(
         base.copy(
             isMicMuted = muted,
             language = prefs.language,
+            robotMode = prefs.robotMode,
             webGroundingEnabled = prefs.enableWebSearchGrounding,
             wakeWordEnabled = prefs.enableWakeWord,
             isWakeWordConversationActive = !muted && prefs.enableWakeWord &&
@@ -261,6 +264,26 @@ class ConversationViewModel @Inject constructor(
             category = TraceCategory.SYSTEM,
             title = "Language switched in Talk",
             detail = "${language.displayName} (${language.tag})",
+            robotId = activeId
+        )
+    }
+
+    fun setRobotMode(mode: MaviRobotMode) {
+        BuddyRuntimeConfig.update { it.copy(robotMode = mode) }
+        setMicMuted(mode.defaultMicMuted)
+        if (mode == MaviRobotMode.TALKATIVE) {
+            WakeWordCoordinator.activateConversationWindow(durationMs = mode.defaultWakeWindowMs)
+        } else if (mode.defaultMicMuted) {
+            WakeWordCoordinator.disarmToWakeWord()
+        }
+        val activeId = uiState.value.activeRobot?.robotId
+        controls.update {
+            it.copy(lastEventBanner = "${mode.displayName} mode: ${mode.description}")
+        }
+        BuddyTraceBus.record(
+            category = TraceCategory.SYSTEM,
+            title = "Robot Mode -> ${mode.displayName}",
+            detail = mode.description,
             robotId = activeId
         )
     }

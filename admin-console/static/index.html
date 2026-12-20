@@ -520,6 +520,33 @@
     </section>
 
 
+    <section class="panel" style="margin-bottom:10px;padding:10px 12px;">
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <span style="font-size:11px;color:var(--muted);font-weight:700;margin-right:4px;">ROBOT MODE:</span>
+          <button onclick="setRobotMode('companion')" data-mode="companion">Companion</button>
+          <button onclick="setRobotMode('talkative')" data-mode="talkative">Talkative</button>
+          <button onclick="setRobotMode('surveillance')" data-mode="surveillance">Surveillance</button>
+          <button onclick="setRobotMode('patrol')" data-mode="patrol">Patrol</button>
+          <button onclick="setRobotMode('sentry')" data-mode="sentry">Sentry</button>
+          <button onclick="setRobotMode('focus')" data-mode="focus">Focus</button>
+          <button onclick="setRobotMode('quiet')" data-mode="quiet">Quiet</button>
+          <span id="modeStatus" style="font-size:11px;color:#38bdf8;margin-left:6px;">mode: companion</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <input id="camUrlInput" placeholder="http://192.168.18.200/capture" size="26" style="padding:4px 8px;font-size:11px;" />
+          <button onclick="captureCamera()" style="background:#0f766e;">Capture Photo</button>
+          <select id="autoCamSelect" onchange="updateAutoCam()" style="padding:3px 6px;font-size:11px;">
+            <option value="0">Auto: Off</option>
+            <option value="5">Auto: 5s</option>
+            <option value="15">Auto: 15s</option>
+            <option value="30">Auto: 30s</option>
+          </select>
+        </div>
+      </div>
+      <div id="camGallery" style="display:flex;gap:8px;overflow-x:auto;margin-top:8px;padding-bottom:2px;"></div>
+    </section>
+
     <section class="filters">
       <div class="chips" id="catChips"></div>
       <div class="toolbar">
@@ -911,6 +938,73 @@
         render();
       }
     };
+    let autoCamTimer = null;
+    async function setRobotMode(mode) {
+      const host = document.getElementById('espHost')?.value || '';
+      const port = parseInt(document.getElementById('espPort')?.value || '8765', 10);
+      const statusEl = document.getElementById('modeStatus');
+      statusEl.textContent = `switching -> ${mode}...`;
+      try {
+        const res = await fetch('/api/esp32/mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host, port, mode })
+        });
+        const data = await res.json();
+        statusEl.textContent = data.ok ? `mode: ${mode} (${data.rtt_ms}ms)` : `err: ${data.error}`;
+        document.querySelectorAll('button[data-mode]').forEach(b => {
+          b.style.outline = b.getAttribute('data-mode') === mode ? '2px solid #38bdf8' : 'none';
+        });
+      } catch (e) {
+        statusEl.textContent = `err: ${e.message}`;
+      }
+    }
+    async function refreshGallery() {
+      try {
+        const res = await fetch('/api/camera/captures');
+        const data = await res.json();
+        const box = document.getElementById('camGallery');
+        if (!data.ok || !Array.isArray(data.captures) || data.captures.length === 0) {
+          box.innerHTML = '<span style="font-size:11px;color:var(--muted);">No surveillance snapshots yet. Enter ESP32-CAM snapshot URL (e.g. http://192.168.18.200/capture) and click Capture Photo.</span>';
+          return;
+        }
+        box.innerHTML = data.captures.slice(0, 12).map(c =>
+          `<a href="${c.url}" target="_blank" style="flex:0 0 auto;text-decoration:none;color:var(--muted);font-size:10px;">
+            <img src="${c.url}" style="height:64px;border-radius:6px;border:1px solid #334155;display:block;" />
+            <div>${escapeHtml(c.name.replace('mavi_','').replace('.jpg',''))}</div>
+          </a>`
+        ).join('');
+      } catch (_) {}
+    }
+    async function captureCamera() {
+      const cam_url = (document.getElementById('camUrlInput').value || '').trim();
+      const statusEl = document.getElementById('modeStatus');
+      if (!cam_url) { statusEl.textContent = 'Enter ESP32-CAM URL first'; return; }
+      localStorage.setItem('mavi_cam_url', cam_url);
+      statusEl.textContent = 'capturing snapshot...';
+      try {
+        const res = await fetch('/api/camera/capture', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cam_url })
+        });
+        const data = await res.json();
+        statusEl.textContent = data.ok ? `captured ${data.name}` : `cam err: ${data.error}`;
+        if (data.ok) refreshGallery();
+      } catch (e) {
+        statusEl.textContent = `cam err: ${e.message}`;
+      }
+    }
+    function updateAutoCam() {
+      if (autoCamTimer) { clearInterval(autoCamTimer); autoCamTimer = null; }
+      const sec = parseInt(document.getElementById('autoCamSelect').value || '0', 10);
+      if (sec > 0) autoCamTimer = setInterval(captureCamera, sec * 1000);
+    }
+    try {
+      const savedCam = localStorage.getItem('mavi_cam_url');
+      if (savedCam) document.getElementById('camUrlInput').value = savedCam;
+    } catch (_) {}
+    refreshGallery();
   </script>
 </body>
 </html>

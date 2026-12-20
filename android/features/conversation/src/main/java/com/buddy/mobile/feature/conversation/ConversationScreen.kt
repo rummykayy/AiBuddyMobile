@@ -93,6 +93,7 @@ import com.buddy.mobile.ai.audio.AudioSource
 import com.buddy.mobile.ai.conversation.TurnRole
 import com.buddy.mobile.core.common.AiExecutionMode
 import com.buddy.mobile.core.common.BuddyLanguage
+import com.buddy.mobile.core.common.MaviRobotMode
 import com.buddy.mobile.core.common.BuddyTraceBus
 import com.buddy.mobile.core.common.TraceCategory
 import com.buddy.mobile.core.common.TraceLevel
@@ -128,6 +129,7 @@ fun ConversationRoute(
         onToggleRobotMic = viewModel::toggleRobotMicListening,
         onToggleMicMute = viewModel::toggleMicMute,
         onToggleLanguage = viewModel::toggleLanguage,
+        onSelectMode = viewModel::setRobotMode,
         onToggleWakeWordState = viewModel::toggleWakeWordConversationState,
         modifier = modifier
     )
@@ -155,6 +157,7 @@ fun ConversationScreen(
     onToggleRobotMic: () -> Unit,
     onToggleMicMute: () -> Unit = {},
     onToggleLanguage: () -> Unit = {},
+    onSelectMode: (MaviRobotMode) -> Unit = {},
     onToggleWakeWordState: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -414,6 +417,39 @@ fun ConversationScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(MaviRobotMode.entries) { mode ->
+                                    FilterChip(
+                                        selected = state.robotMode == mode,
+                                        onClick = { onSelectMode(mode) },
+                                        label = {
+                                            Text(
+                                                text = mode.displayName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        modifier = Modifier.height(28.dp)
+                                    )
+                                }
+                            }
+                            if (state.robotMode.cameraActive) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "${state.robotMode.displayName}: ${state.robotMode.description} · Capture photos in Admin Console (ESP32-CAM URL)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     AnimatedVisibility(visible = isScrolled) {

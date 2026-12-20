@@ -509,6 +509,8 @@ static int buddyWssClients[4] = {-1, -1, -1, -1};
 static bool wssActive = false;
 
 static volatile bool phoneSessionActive = false;
+static char activeRobotMode[20] = "companion";
+static volatile bool modeMotorsLocked = false;
 static volatile uint8_t activePhoneClientNum = 0;
 static volatile uint8_t micTargetClientNum = 0;
 static volatile bool adminMicStreaming = false;
@@ -1258,8 +1260,16 @@ static void renderBuddyOled55Fps(uint32_t now, float dt) {
     char topBar[24];
     if (phoneSessionActive) {
         const char *label = safetyStopLatched ? "SAFETY STOP" :
-            speakerStreamActive ? "SPEAKING" : !robotMicStreaming ? "MIC OFF" :
-            !voiceStateKnown ? "MIC STREAMING" : listeningNow(now) ? "LISTENING" : "STANDBY";
+            speakerStreamActive ? "SPEAKING" :
+            strcmp(activeRobotMode, "surveillance") == 0 ? "GUARDING" :
+            strcmp(activeRobotMode, "sentry") == 0 ? "SENTRY" :
+            strcmp(activeRobotMode, "patrol") == 0 ? "PATROL" :
+            strcmp(activeRobotMode, "quiet") == 0 ? "SLEEP" :
+            strcmp(activeRobotMode, "focus") == 0 ? "FOCUS" :
+            !robotMicStreaming ? "MIC OFF" :
+            !voiceStateKnown ? "MIC STREAMING" :
+            listeningNow(now) ? "LISTENING" :
+            strcmp(activeRobotMode, "talkative") == 0 ? "TALKATIVE" : "STANDBY";
         snprintf(topBar, sizeof(topBar), "%s", label);
     } else if (WiFi.status() == WL_CONNECTED) {
         snprintf(topBar, sizeof(topBar), "%s", WiFi.localIP().toString().c_str());
@@ -1582,7 +1592,7 @@ static void executeMotorCommandNow(const char *action, int durationMs, float spe
         return;
     }
 
-    if (safetyStopLatched || buddyOtaInProgress || digitalRead(BUDDY_BOOT_BTN_PIN) == LOW) return;
+    if (safetyStopLatched || modeMotorsLocked || buddyOtaInProgress || digitalRead(BUDDY_BOOT_BTN_PIN) == LOW) return;
 
 #if BUDDY_ENABLE_L298N
     if (strcmp(action, "forward") == 0) {
@@ -2521,7 +2531,46 @@ static void handleWsTextPayload(uint8_t num, const uint8_t *payload, size_t leng
         hb["wss_active"] = wssActive;
         hb["ota_slot"] = buddyRunningSlot;
         hb["fw_ver"] = BUDDY_FW_VER;
+        hb["mode"] = activeRobotMode;
         sendEnvelope(num, sessionId, "connection.heartbeat", hb);
+    } else if (strcmp(msgType, "robot.mode.set") == 0) {
+        const char *mode = env["payload"]["mode"] | "companion";
+        const bool validMode =
+            strcmp(mode, "companion") == 0 ||
+            strcmp(mode, "talkative") == 0 ||
+            strcmp(mode, "surveillance") == 0 ||
+            strcmp(mode, "patrol") == 0 ||
+            strcmp(mode, "sentry") == 0 ||
+            strcmp(mode, "focus") == 0 ||
+            strcmp(mode, "quiet") == 0;
+        if (!validMode) {
+            sendRobotError(num, sessionId, "MODE_REJECTED", "Unknown robot mode", true);
+            return;
+        }
+        strncpy(activeRobotMode, mode, sizeof(activeRobotMode) - 1);
+        activeRobotMode[sizeof(activeRobotMode) - 1] = '\0';
+        const bool lockNow =
+            strcmp(mode, "sentry") == 0 ||
+            strcmp(mode, "focus") == 0 ||
+            strcmp(mode, "quiet") == 0;
+        modeMotorsLocked = lockNow;
+        if (lockNow) {
+            stopCarMotors(false);
+        }
+        if (strcmp(mode, "surveillance") == 0) setOledBanner("GUARDING", 1800UL);
+        else if (strcmp(mode, "talkative") == 0) { triggerOledEmotion('h', 1200UL); setOledBanner("TALKATIVE", 1500UL); }
+        else if (strcmp(mode, "patrol") == 0) setOledBanner("PATROL MODE", 1500UL);
+        else if (strcmp(mode, "sentry") == 0) setOledBanner("SENTRY LOCK", 1500UL);
+        else if (strcmp(mode, "focus") == 0) setOledBanner("FOCUS MODE", 1500UL);
+        else if (strcmp(mode, "quiet") == 0) { triggerOledEmotion('z', 1500UL); setOledBanner("QUIET MODE", 1500UL); }
+        else setOledBanner("COMPANION", 1200UL);
+        JsonDocument ack;
+        ack["acked_message_id"] = msgId;
+        ack["acked_sequence"] = seq;
+        ack["status"] = "ok";
+        ack["mode"] = activeRobotMode;
+        ack["motors_locked"] = modeMotorsLocked;
+        sendEnvelope(num, sessionId, "robot.ack", ack);
     } else if (strcmp(msgType, "robot.command") == 0) {
         const char *action = env["payload"]["action"] | "";
         int durationMs = env["payload"]["duration_ms"] | 0;

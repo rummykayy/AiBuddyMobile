@@ -835,6 +835,42 @@ def make_handler(store: TelemetryStore):
                 self._send_json(200, res)
                 return
 
+            if parsed.path == "/api/camera/captures":
+                cap_dir = Path(__file__).parent / "captures"
+                cap_dir.mkdir(parents=True, exist_ok=True)
+                files = sorted(cap_dir.glob("mavi_*.jpg"), key=lambda p: p.stat().st_mtime, reverse=True)[:40]
+                items = [
+                    {
+                        "name": f.name,
+                        "url": f"/api/camera/captures/{f.name}",
+                        "size_bytes": f.stat().st_size,
+                        "mtime_ms": int(f.stat().st_mtime * 1000),
+                    }
+                    for f in files
+                ]
+                self._send_json(200, {"ok": True, "captures": items})
+                return
+
+            if parsed.path.startswith("/api/camera/captures/"):
+                import re
+                fname = parsed.path.split("/api/camera/captures/", 1)[1]
+                if not re.fullmatch(r"mavi_[0-9_]+\.jpg", fname):
+                    self._send_json(400, {"error": "Invalid capture filename"})
+                    return
+                fpath = Path(__file__).parent / "captures" / fname
+                if not fpath.is_file():
+                    self._send_json(404, {"error": "Capture not found"})
+                    return
+                data = fpath.read_bytes()
+                self.send_response(200)
+                self._send_cors()
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
             if parsed.path == "/api/stream":
                 self.send_response(200)
                 self._send_cors()
@@ -1093,6 +1129,131 @@ def make_handler(store: TelemetryStore):
                         {"last_probe": err},
                     )
                     self._send_json(502, err)
+                return
+
+            if parsed.path == "/api/esp32/mode":
+                host = str(body.get("host") or store._esp_host)
+                port = int(body.get("port") or store._esp_port)
+                mode = str(body.get("mode") or "companion").strip().lower()
+                allowed_modes = {"companion", "talkative", "surveillance", "patrol", "sentry", "focus", "quiet"}
+                if mode not in allowed_modes:
+                    self._send_json(400, {"ok": False, "error": f"Unsupported mode: {mode}"})
+                    return
+                store.set_target(esp_host=host, esp_port=port)
+                try:
+                    t0 = time.time()
+                    ws = _ws_connect(host, port, timeout=4.0)
+                    try:
+                        sid = f"admin-mode-{uuid.uuid4().hex[:8]}"
+                        _ws_send_text(
+                            ws,
+                            json.dumps({
+                                "version": 1,
+                                "type": "session.start",
+                                "robot_id": "buddy-esp32s3-01",
+                                "session_id": sid,
+                                "sequence": 1,
+                                "timestamp_ms": int(time.time() * 1000),
+                                "message_id": str(uuid.uuid4()),
+                                "payload": {"auth_token": "admin-mode", "client": "admin-console"},
+                            }),
+                        )
+                        _ws_send_text(
+                            ws,
+                            json.dumps({
+                                "version": 1,
+                                "type": "robot.mode.set",
+                                "robot_id": "buddy-esp32s3-01",
+                                "session_id": sid,
+                                "sequence": 2,
+                                "timestamp_ms": int(time.time() * 1000),
+                                "message_id": str(uuid.uuid4()),
+                                "payload": {"mode": mode},
+                            }),
+                        )
+                        rtt_ms = int((time.time() - t0) * 1000)
+                        ack_payload = {}
+                        for _ in range(5):
+                            op, raw = _ws_recv_frame(ws)
+                            if op == 1:
+                                msg = json.loads(raw.decode("utf-8", errors="ignore"))
+                                if msg.get("type") == "robot.ack":
+                                    ack_payload = msg.get("payload", {})
+                                    break
+                        res = {"ok": True, "mode": mode, "rtt_ms": rtt_ms, "ack": ack_payload}
+                    finally:
+                        ws.close()
+                    store.add_events([
+                        {
+                            "category": "SYSTEM",
+                            "level": "INFO",
+                            "robot_id": "buddy-esp32s3-01",
+                            "title": f"Robot Mode -> {mode.upper()}",
+                            "detail": f"host={host}:{port} rtt={rtt_ms}ms",
+                            "metadata": res,
+                        }
+                    ])
+                    self._send_json(200, res)
+                except Exception as exc:
+                    err = {"ok": False, "mode": mode, "error": str(exc)}
+                    store.add_events([
+                        {
+                            "category": "SYSTEM",
+                            "level": "ERROR",
+                            "robot_id": "buddy-esp32s3-01",
+                            "title": f"Robot Mode -> {mode.upper()} Failed",
+                            "detail": str(exc),
+                        }
+                    ])
+                    self._send_json(502, err)
+                return
+
+            if parsed.path == "/api/camera/capture":
+                import urllib.request
+                cam_url = str(body.get("cam_url") or "").strip()
+                if not cam_url.startswith(("http://", "https://")):
+                    self._send_json(400, {"ok": False, "error": "Enter ESP32-CAM snapshot URL (e.g. http://192.168.18.200/capture)"})
+                    return
+                try:
+                    req = urllib.request.Request(cam_url, headers={"User-Agent": "MAVI-Admin/1.0"})
+                    with urllib.request.urlopen(req, timeout=6.0) as resp:
+                        jpeg = resp.read()
+                    if len(jpeg) < 100 or not jpeg.startswith(b"\xff\xd8"):
+                        self._send_json(502, {"ok": False, "error": f"URL did not return a JPEG image ({len(jpeg)} bytes)"})
+                        return
+                    cap_dir = Path(__file__).parent / "captures"
+                    cap_dir.mkdir(parents=True, exist_ok=True)
+                    fname = f"mavi_{time.strftime('%Y%m%d_%H%M%S')}_{int(time.time()*1000)%1000:03d}.jpg"
+                    (cap_dir / fname).write_bytes(jpeg)
+                    res = {
+                        "ok": True,
+                        "name": fname,
+                        "url": f"/api/camera/captures/{fname}",
+                        "size_bytes": len(jpeg),
+                        "cam_url": cam_url,
+                    }
+                    store.add_events([
+                        {
+                            "category": "SYSTEM",
+                            "level": "INFO",
+                            "robot_id": "buddy-esp32s3-01",
+                            "title": "Surveillance Snapshot Captured",
+                            "detail": f"{fname} ({len(jpeg)} bytes)",
+                            "metadata": res,
+                        }
+                    ])
+                    self._send_json(200, res)
+                except Exception as exc:
+                    store.add_events([
+                        {
+                            "category": "SYSTEM",
+                            "level": "ERROR",
+                            "robot_id": "buddy-esp32s3-01",
+                            "title": "Surveillance Capture Failed",
+                            "detail": f"{cam_url} err={exc}",
+                        }
+                    ])
+                    self._send_json(502, {"ok": False, "error": str(exc)})
                 return
 
             if parsed.path == "/api/esp32/command":

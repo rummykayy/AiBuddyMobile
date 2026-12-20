@@ -89,6 +89,17 @@ class RobotAudioBridge @Inject constructor(
     fun start() {
         if (!started.compareAndSet(false, true)) return
 
+        // Sync selected robot mode to ESP32-S3 whenever mode changes or WS reconnects.
+        scope.launch {
+            combine(
+                webSocketClient.connectionState,
+                BuddyRuntimeConfig.prefs
+            ) { connection, prefs -> connection to prefs.robotMode }.collectLatest { (connection, mode) ->
+                if (connection != WebSocketConnectionState.CONNECTED) return@collectLatest
+                webSocketClient.sendEnvelope("robot.mode.set", buildJsonObject { put("mode", mode.wireName) })
+            }
+        }
+
         // The OLED follows the conversation window, not the continuous wake-word stream.
         scope.launch {
             combine(

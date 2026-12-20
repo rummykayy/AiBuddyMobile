@@ -67,13 +67,102 @@ data class BuddyConversationWindowState(
     val lastWakeWordAtMs: Long = 0L
 )
 
+enum class MaviRobotMode(
+    val wireName: String,
+    val displayName: String,
+    val oledLabel: String,
+    val defaultWakeWindowMs: Long,
+    val cameraActive: Boolean,
+    val motorsLocked: Boolean,
+    val defaultMicMuted: Boolean,
+    val description: String
+) {
+    COMPANION(
+        wireName = "companion",
+        displayName = "Companion",
+        oledLabel = "COMPANION",
+        defaultWakeWindowMs = 30_000L,
+        cameraActive = false,
+        motorsLocked = false,
+        defaultMicMuted = false,
+        description = "Say 'Hi Mavi' · 30s live chat"
+    ),
+    TALKATIVE(
+        wireName = "talkative",
+        displayName = "Talkative",
+        oledLabel = "TALKATIVE",
+        defaultWakeWindowMs = 90_000L,
+        cameraActive = false,
+        motorsLocked = false,
+        defaultMicMuted = false,
+        description = "Chatty mode · 90s rolling turns"
+    ),
+    SURVEILLANCE(
+        wireName = "surveillance",
+        displayName = "Surveillance",
+        oledLabel = "GUARDING",
+        defaultWakeWindowMs = 30_000L,
+        cameraActive = true,
+        motorsLocked = false,
+        defaultMicMuted = true,
+        description = "Camera monitoring & photo capture"
+    ),
+    PATROL(
+        wireName = "patrol",
+        displayName = "Patrol",
+        oledLabel = "PATROL",
+        defaultWakeWindowMs = 30_000L,
+        cameraActive = true,
+        motorsLocked = false,
+        defaultMicMuted = false,
+        description = "Slow scan & capture with obstacle stop"
+    ),
+    SENTRY(
+        wireName = "sentry",
+        displayName = "Sentry",
+        oledLabel = "SENTRY",
+        defaultWakeWindowMs = 30_000L,
+        cameraActive = true,
+        motorsLocked = true,
+        defaultMicMuted = true,
+        description = "Stationary door/desk alert watch"
+    ),
+    FOCUS(
+        wireName = "focus",
+        displayName = "Focus",
+        oledLabel = "FOCUS",
+        defaultWakeWindowMs = 20_000L,
+        cameraActive = false,
+        motorsLocked = true,
+        defaultMicMuted = false,
+        description = "Desk helper · wheels locked"
+    ),
+    QUIET(
+        wireName = "quiet",
+        displayName = "Quiet",
+        oledLabel = "SLEEP",
+        defaultWakeWindowMs = 15_000L,
+        cameraActive = false,
+        motorsLocked = true,
+        defaultMicMuted = true,
+        description = "Night/charging · mic & wheels off"
+    );
+
+    companion object {
+        fun fromWireName(value: String?): MaviRobotMode =
+            entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) } ?: COMPANION
+    }
+}
+
 data class BuddyRuntimePrefs(
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
     val enableWebSearchGrounding: Boolean = true,
     val enableLaptopTraceStream: Boolean = false,
     val laptopTraceUrl: String = "http://192.168.18.9:8787",
     val enableWakeWord: Boolean = true,
-    val wakeWord: String = "MAVI"
+    val wakeWord: String = "MAVI",
+    val robotMode: MaviRobotMode = MaviRobotMode.COMPANION,
+    val cameraUrl: String = ""
 )
 
 object BuddyRuntimeConfig {
