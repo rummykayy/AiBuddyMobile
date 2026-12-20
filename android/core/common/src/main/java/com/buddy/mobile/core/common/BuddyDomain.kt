@@ -45,7 +45,14 @@ enum class BuddyLanguage(
     val nativeName: String
 ) {
     ENGLISH("en-US", "en", "US", "English", "English"),
-    TAMIL("ta-IN", "ta", "IN", "Tamil", "தமிழ்")
+    ENGLISH_IN("en-IN", "en", "IN", "English (India)", "Indian English"),
+    TAMIL("ta-IN", "ta", "IN", "Tamil", "தமிழ்"),
+    HINDI("hi-IN", "hi", "IN", "Hindi", "हिन्दी"),
+    TELUGU("te-IN", "te", "IN", "Telugu", "తెలుగు"),
+    KANNADA("kn-IN", "kn", "IN", "Kannada", "ಕನ್ನಡ"),
+    MALAYALAM("ml-IN", "ml", "IN", "Malayalam", "മലയാളം"),
+    MARATHI("mr-IN", "mr", "IN", "Marathi", "मराठी"),
+    BENGALI("bn-IN", "bn", "IN", "Bengali", "বাংলা")
 }
 
 enum class BuddyConversationPhase {

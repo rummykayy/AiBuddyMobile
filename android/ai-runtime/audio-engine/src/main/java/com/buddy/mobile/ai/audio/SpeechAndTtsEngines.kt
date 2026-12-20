@@ -690,23 +690,60 @@ class AndroidTextToSpeechEngine @Inject constructor(
         }
     }
 
-    private fun resolveLocale(tag: String): Locale = when {
-        tag.startsWith("ta", ignoreCase = true) -> Locale("ta", "IN")
-        else -> Locale.US
+    private fun resolveLocale(tag: String): Locale {
+        val normalized = tag.trim().lowercase(Locale.US)
+        return when {
+            normalized.startsWith("ta") -> Locale("ta", "IN")
+            normalized.startsWith("hi") -> Locale("hi", "IN")
+            normalized.startsWith("te") -> Locale("te", "IN")
+            normalized.startsWith("kn") -> Locale("kn", "IN")
+            normalized.startsWith("ml") -> Locale("ml", "IN")
+            normalized.startsWith("mr") -> Locale("mr", "IN")
+            normalized.startsWith("bn") -> Locale("bn", "IN")
+            normalized == "en-in" || normalized == "en_in" -> Locale("en", "IN")
+            else -> Locale.US
+        }
     }
 
-    private fun applyTtsLocale(instance: TextToSpeech, languageTag: String) {
-        val locale = resolveLocale(languageTag)
-        val availability = runCatching { instance.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-        if (availability == TextToSpeech.LANG_MISSING_DATA || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
-            BuddyTraceBus.record(
-                category = TraceCategory.TTS,
-                title = "TTS locale unavailable: ${locale.toLanguageTag()}",
-                detail = "code=$availability — falling back cleanly",
-                level = TraceLevel.WARN
-            )
-            runCatching { instance.language = Locale.US }
+    private fun applyTtsLocale(instance: TextToSpeech, languageTag: String): Locale {
+        val requested = resolveLocale(languageTag)
+        val availability = runCatching { instance.setLanguage(requested) }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        if (availability != TextToSpeech.LANG_MISSING_DATA &&
+            availability != TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
+            return requested
         }
+
+        // Try English (India) before falling back to US English for Indic locales
+        val fallbackCandidates = if (requested.language != "en") {
+            listOf(Locale("en", "IN"), Locale.US)
+        } else {
+            listOf(Locale.US)
+        }
+
+        for (candidate in fallbackCandidates) {
+            val code = runCatching { instance.setLanguage(candidate) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (code != TextToSpeech.LANG_MISSING_DATA && code != TextToSpeech.LANG_NOT_SUPPORTED) {
+                BuddyTraceBus.record(
+                    category = TraceCategory.TTS,
+                    title = "TTS voice missing for ${requested.toLanguageTag()}",
+                    detail = "Install ${requested.displayName} voice data in Android TTS settings (code=$availability). Using ${candidate.toLanguageTag()}.",
+                    level = TraceLevel.WARN
+                )
+                return candidate
+            }
+        }
+
+        BuddyTraceBus.record(
+            category = TraceCategory.TTS,
+            title = "TTS locale unavailable: ${requested.toLanguageTag()}",
+            detail = "code=$availability — forcing en-US fallback",
+            level = TraceLevel.WARN
+        )
+        runCatching { instance.language = Locale.US }
+        return Locale.US
     }
 
     private suspend fun ensureInitialized(): Result<TextToSpeech> {

@@ -146,19 +146,23 @@ object AppRuntimeModule {
 
             // Keep system prompt strictly invariant across turns so llama.cpp KV-cache prefix reuse
             // preserves both system prompt + surviving conversation turns without re-prefilling.
+            val compactFacts = grounding.webFacts
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                ?.take(280)
             val formattedPrompt = buildString {
                 append("<|im_start|>system\n")
                 append("You are MAVI, a friendly physical robot assistant.\n")
-                append("Respond concisely in 1 to 3 clear English sentences suitable for spoken robot playback.\n")
+                append("Reply in 1 or 2 very short spoken sentences. Never list items.\n")
                 append("<|im_end|>\n")
-                for (turn in contextTurns.takeLast(6)) {
+                for (turn in contextTurns.takeLast(4)) {
                     val roleTag = if (turn.role == TurnRole.USER) "user" else "assistant"
-                    append("<|im_start|>$roleTag\n${turn.text}<|im_end|>\n")
+                    append("<|im_start|>$roleTag\n${turn.text.take(200)}<|im_end|>\n")
                 }
                 append("<|im_start|>user\n")
-                if (!grounding.webFacts.isNullOrBlank()) {
-                    append("[Context: ").append(grounding.currentDateTimeLine).append('\n')
-                    append(grounding.webFacts).append("]\n")
+                if (!compactFacts.isNullOrBlank()) {
+                    append("[Fact: ").append(grounding.currentDateTimeLine).append(" — ")
+                    append(compactFacts).append("]\n")
                 }
                 append(reasoningPrompt)
                 append("<|im_end|>\n<|im_start|>assistant\n")
@@ -173,7 +177,8 @@ object AppRuntimeModule {
                 ScheduledInferenceRequest(
                     requestId = requestId,
                     robotId = robotId,
-                    prompt = formattedPrompt
+                    prompt = formattedPrompt,
+                    maxTokens = 80
                 )
             ).collect { ev ->
                 when (ev) {
@@ -714,7 +719,7 @@ object AppRuntimeModule {
                 listOf(
                     ModelManifest(
                         modelId = "qwen2.5-0.5b-instruct-q4_k_m",
-                        displayName = "Qwen 2.5 0.5B Instruct",
+                        displayName = "Qwen 2.5 0.5B Instruct (Default)",
                         family = "Qwen",
                         parameterSizeB = 0.5,
                         quantization = "Q4_K_M",
@@ -727,6 +732,86 @@ object AppRuntimeModule {
                         maxContextCap = 2048,
                         licenseId = "Apache-2.0",
                         commercialAllowed = true,
+                        signatureAlgorithm = "BUILTIN_CATALOG",
+                        signatureBase64 = "builtin-catalog",
+                        keyId = "builtin",
+                        version = "2.5"
+                    ),
+                    ModelManifest(
+                        modelId = "smollm2-360m-instruct-q4_k_m",
+                        displayName = "SmolLM2 360M Instruct (Ultra-Fast)",
+                        family = "SmolLM2",
+                        parameterSizeB = 0.36,
+                        quantization = "Q4_K_M",
+                        fileName = "SmolLM2-360M-Instruct-Q4_K_M.gguf",
+                        fileSizeBytes = 270_590_880L,
+                        sha256 = "",
+                        downloadUrl = "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf",
+                        minRamMb = 2048,
+                        recommendedContextSize = 2048,
+                        maxContextCap = 2048,
+                        licenseId = "Apache-2.0",
+                        commercialAllowed = true,
+                        signatureAlgorithm = "BUILTIN_CATALOG",
+                        signatureBase64 = "builtin-catalog",
+                        keyId = "builtin",
+                        version = "2.0"
+                    ),
+                    ModelManifest(
+                        modelId = "llama-3.2-1b-instruct-q4_k_m",
+                        displayName = "Llama 3.2 1B Instruct (Fast)",
+                        family = "Llama",
+                        parameterSizeB = 1.0,
+                        quantization = "Q4_K_M",
+                        fileName = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+                        fileSizeBytes = 807_694_464L,
+                        sha256 = "",
+                        downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+                        minRamMb = 4096,
+                        recommendedContextSize = 2048,
+                        maxContextCap = 4096,
+                        licenseId = "Llama-3.2",
+                        commercialAllowed = true,
+                        signatureAlgorithm = "BUILTIN_CATALOG",
+                        signatureBase64 = "builtin-catalog",
+                        keyId = "builtin",
+                        version = "3.2"
+                    ),
+                    ModelManifest(
+                        modelId = "qwen2.5-1.5b-instruct-q4_k_m",
+                        displayName = "Qwen 2.5 1.5B Instruct (Recommended)",
+                        family = "Qwen",
+                        parameterSizeB = 1.5,
+                        quantization = "Q4_K_M",
+                        fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                        fileSizeBytes = 1_117_320_736L,
+                        sha256 = "",
+                        downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                        minRamMb = 4096,
+                        recommendedContextSize = 2048,
+                        maxContextCap = 4096,
+                        licenseId = "Apache-2.0",
+                        commercialAllowed = true,
+                        signatureAlgorithm = "BUILTIN_CATALOG",
+                        signatureBase64 = "builtin-catalog",
+                        keyId = "builtin",
+                        version = "2.5"
+                    ),
+                    ModelManifest(
+                        modelId = "qwen2.5-3b-instruct-q4_k_m",
+                        displayName = "Qwen 2.5 3B Instruct (Pro)",
+                        family = "Qwen",
+                        parameterSizeB = 3.0,
+                        quantization = "Q4_K_M",
+                        fileName = "qwen2.5-3b-instruct-q4_k_m.gguf",
+                        fileSizeBytes = 2_104_932_768L,
+                        sha256 = "",
+                        downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
+                        minRamMb = 6144,
+                        recommendedContextSize = 2048,
+                        maxContextCap = 4096,
+                        licenseId = "Qwen-Research",
+                        commercialAllowed = false,
                         signatureAlgorithm = "BUILTIN_CATALOG",
                         signatureBase64 = "builtin-catalog",
                         keyId = "builtin",

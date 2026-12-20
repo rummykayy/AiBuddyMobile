@@ -90,10 +90,12 @@ fun ModelsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("MAVI Local AI Models", style = MaterialTheme.typography.headlineSmall)
+                        val activeName = state.snapshot.catalog.firstOrNull { it.isActive }?.displayName
+                            ?: "Qwen 2.5 0.5B (Default)"
                         Text(
-                            "Default: Qwen 2.5 0.5B • Optional faster LLMs below",
+                            "Active: $activeName",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.tertiary
                         )
                     }
                     OutlinedButton(onClick = onRefresh, enabled = !state.isBusy) {
@@ -338,23 +340,30 @@ fun ModelsScreen(
             }
         }
 
-        if (state.snapshot.catalog.isEmpty()) {
+        val builtInModels = listOf(
+            Triple("qwen2.5-0.5b-instruct-q4_k_m", "Qwen 2.5 0.5B Instruct (Q4_K_M)", "DEFAULT • 468 MB • 4 GB RAM • Fast baseline"),
+            Triple("smollm2-360m-instruct-q4_k_m", "SmolLM2 360M Instruct (Q4_K_M)", "ULTRA-FAST • 240 MB • 3 GB RAM • Lowest latency"),
+            Triple("llama-3.2-1b-instruct-q4_k_m", "Llama 3.2 1B Instruct (Q4_K_M)", "FAST • 810 MB • 4 GB RAM • Natural voice chat"),
+            Triple("qwen2.5-1.5b-instruct-q4_k_m", "Qwen 2.5 1.5B Instruct (Q4_K_M)", "RECOMMENDED • 986 MB • 6 GB RAM • Smart replies"),
+            Triple("qwen2.5-3b-instruct-q4_k_m", "Qwen 2.5 3B Instruct (Q4_K_M)", "PRO • 1.93 GB • 8 GB RAM • Best reasoning")
+        )
+        val extraModels = builtInModels.filterNot { (id, _, _) ->
+            state.snapshot.catalog.any { it.modelId == id }
+        }
+        if (extraModels.isNotEmpty()) {
             item {
                 Text(
-                    text = "Available Local Models (Offline Catalogue)",
+                    text = if (state.snapshot.catalog.isEmpty()) {
+                        "Available Local Models (Offline Catalogue)"
+                    } else {
+                        "More Faster & Smarter Local Models"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 4.dp)
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
-            val builtInModels = listOf(
-                Triple("qwen2.5-0.5b-instruct-q4_k_m", "Qwen 2.5 0.5B Instruct (Q4_K_M)", "DEFAULT • 468 MB • 4 GB RAM • Fast baseline"),
-                Triple("smollm2-360m-instruct-q4_k_m", "SmolLM2 360M Instruct (Q4_K_M)", "ULTRA-FAST • 240 MB • 3 GB RAM • Lowest latency"),
-                Triple("llama-3.2-1b-instruct-q4_k_m", "Llama 3.2 1B Instruct (Q4_K_M)", "FAST • 810 MB • 4 GB RAM • Natural voice chat"),
-                Triple("qwen2.5-1.5b-instruct-q4_k_m", "Qwen 2.5 1.5B Instruct (Q4_K_M)", "RECOMMENDED • 986 MB • 6 GB RAM • Smart replies"),
-                Triple("qwen2.5-3b-instruct-q4_k_m", "Qwen 2.5 3B Instruct (Q4_K_M)", "PRO • 1.93 GB • 8 GB RAM • Best reasoning")
-            )
-            items(builtInModels, key = { it.first }) { (id, title, meta) ->
+            items(extraModels, key = { it.first }) { (id, title, meta) ->
                 val isDefault = id == "qwen2.5-0.5b-instruct-q4_k_m"
                 OutlinedCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -371,18 +380,30 @@ fun ModelsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                            if (isDefault) {
-                                ModelPill(
-                                    text = "DEFAULT",
-                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                            }
+                            ModelPill(
+                                text = when {
+                                    isDefault -> "DEFAULT"
+                                    id.contains("360m") -> "ULTRA-FAST"
+                                    id.contains("1.5b") -> "RECOMMENDED"
+                                    id.contains("1b") -> "FAST"
+                                    else -> "PRO"
+                                },
+                                containerColor = if (isDefault || id.contains("1.5b")) {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                },
+                                contentColor = if (isDefault || id.contains("1.5b")) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                }
+                            )
                         }
                         Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { onRefresh() }, enabled = !state.isBusy) {
-                                Text("Sync Catalogue to Download")
+                                Text("Sync to Download")
                             }
                             if (isDefault) {
                                 OutlinedButton(onClick = { onActivate(id) }, enabled = !state.isBusy) {

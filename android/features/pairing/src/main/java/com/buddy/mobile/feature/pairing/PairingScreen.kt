@@ -109,6 +109,7 @@ fun PairingRoute(
             viewModel.updateField(robotId = guessedId, wsHost = host, wsPort = port.toString())
         },
         onConnectWifiRobot = { viewModel.registerAndConnectWifiRobot(allowDevPlaintextWs = !state.useTls) },
+        onReconnectSaved = viewModel::reconnectSavedRobot,
         onDisconnectWifiRobot = viewModel::disconnectWifiRobot,
         onOpenConversation = onOpenConversation,
         modifier = modifier
@@ -138,6 +139,7 @@ fun PairingScreen(
     onToggleWifiDiscovery: () -> Unit,
     onSelectWifiHost: (String, Int, String) -> Unit,
     onConnectWifiRobot: () -> Unit,
+    onReconnectSaved: () -> Unit = {},
     onDisconnectWifiRobot: () -> Unit = {},
     onOpenConversation: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -365,6 +367,55 @@ fun PairingScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(msg, modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onTertiaryContainer)
+                }
+            }
+        }
+
+        if (!wsConnected && (state.pairedCount > 0 || state.hasSavedRobotConfig)) {
+            val savedIpLabel = if (state.wsHost.isNotBlank()) wsUrl else "Tap Discover or enter IP"
+            item {
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    ),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "Known Robot • ${state.displayName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "$savedIpLabel (${state.selectedRobotId})",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(onClick = {
+                            if (state.wsHost.isBlank()) {
+                                showManualWifiStep = true
+                                onToggleWifiDiscovery()
+                            } else {
+                                onReconnectSaved()
+                            }
+                        }) {
+                            Text(if (state.wsHost.isBlank()) "Find IP" else "Reconnect")
+                        }
+                    }
                 }
             }
         }

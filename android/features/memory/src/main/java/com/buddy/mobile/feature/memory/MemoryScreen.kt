@@ -88,6 +88,7 @@ fun MemoryScreen(
     modifier: Modifier = Modifier
 ) {
     var draftMemoryText by remember { mutableStateOf("") }
+    var showCloudTab by remember { mutableStateOf(false) }
 
     if (state.pendingDeleteMemory != null) {
         AlertDialog(
@@ -136,16 +137,14 @@ fun MemoryScreen(
     }
 
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
@@ -153,13 +152,17 @@ fun MemoryScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Memory Inspector",
+                                text = if (showCloudTab) "Cloud Memory" else "Local Robot Memory",
                                 style = MaterialTheme.typography.titleLarge
                             )
                             Text(
-                                text = "Account: ${state.accountId} • Pending sync: ${state.pendingSyncCount}",
+                                text = if (showCloudTab) {
+                                    "Account: ${state.accountId} • Pending sync: ${state.pendingSyncCount}"
+                                } else {
+                                    "On-device Room DB • Loaded before local LLM replies"
+                                },
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -175,6 +178,18 @@ fun MemoryScreen(
                                 Text("Sync")
                             }
                         }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !showCloudTab,
+                            onClick = { showCloudTab = false },
+                            label = { Text("Local Robot") }
+                        )
+                        FilterChip(
+                            selected = showCloudTab,
+                            onClick = { showCloudTab = true },
+                            label = { Text("Cloud Sync") }
+                        )
                     }
                 }
             }

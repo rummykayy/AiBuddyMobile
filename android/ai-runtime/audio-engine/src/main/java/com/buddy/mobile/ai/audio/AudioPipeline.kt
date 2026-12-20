@@ -403,7 +403,7 @@ class AudioPipeline(
                                         BuddyTraceBus.record(
                                             category = TraceCategory.STT,
                                             title = "STT Recognized",
-                                            detail = "lang=${current.routing.format.languageTag} bytes=${current.pcmBytes.size} elapsed=${elapsedMs}ms",
+                                            detail = "text=\"$text\" lang=${current.routing.format.languageTag} bytes=${current.pcmBytes.size} elapsed=${elapsedMs}ms",
                                             level = TraceLevel.INFO,
                                             robotId = current.robotId
                                         )

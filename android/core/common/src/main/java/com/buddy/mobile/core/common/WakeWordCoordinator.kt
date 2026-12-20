@@ -20,9 +20,9 @@ object WakeWordCoordinator {
     const val DEFAULT_CONVERSATION_WINDOW_MS: Long = 30_000L
 
     private val englishWakeRegex = Regex(
-        """(?i)(?:^|[\s,.;:!?])(?:(?:hey|hi|hello|ok|okay)\s+)?(?:mavi|maavi|mahvi|mavy|mavie)(?:\s*[,.;:!?-]|\s+|$)"""
+        """(?i)(?:^|[\s,.;:!?])(?:(?:(?:hey|hi|high|hello|ok|okay)\s+)?(?:mavi|maavi|mahvi|mavy|mavie|mavee|mahvee|marvi|marvy|marvee|mabi|mabee|maby|mawi|mafi|mavri|mobi|moby|mav)(?:'s)?|(?:hey|hi|high|hello|ok|okay)\s+movie|himavi|heymavi|heymaavi|himaavi)(?:\s*[,.;:!?-]|\s+|$)"""
     )
-    private val tamilWakePhrases = listOf("மாவி", "மாவீ", "மேவி")
+    private val tamilWakePhrases = listOf("மாவி", "மாவீ", "மேவி", "மாபி")
     private val endPhrases = setOf(
         "stop listening", "go to sleep", "sleep mavi", "bye mavi", "goodbye mavi",
         "goodbye", "good bye", "thank you mavi", "thanks mavi", "stop mavi", "போதும்"

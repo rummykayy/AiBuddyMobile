@@ -477,6 +477,17 @@ fun BuddyAppShell(
                                 }
                             },
                             actions = {
+                                if (currentBuddyDest != BuddyDestination.MEMORY) {
+                                    IconButton(
+                                        onClick = { navigateSecondary(BuddyDestination.MEMORY) }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Psychology,
+                                            contentDescription = "Memory Vault",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
                                 IconButton(
                                     onClick = {
                                         val nextMode = if (isDark) BuddyThemeMode.LIGHT else BuddyThemeMode.DARK

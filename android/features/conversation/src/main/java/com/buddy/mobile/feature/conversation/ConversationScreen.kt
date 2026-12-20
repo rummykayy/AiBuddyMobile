@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -68,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -343,37 +346,106 @@ fun ConversationScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val robot = state.activeRobot
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(robot?.displayName ?: "MAVI", style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val link = if (state.isWebSocketConnected) "Online" else "Offline"
-                            val signal = if (state.isWebSocketConnected) robot?.wifiRssi?.let { " · $it dBm" }.orEmpty() else ""
-                            val voice = when {
-                                state.isMicMuted -> "Mic muted"
-                                !state.isWebSocketConnected && state.audioSource == AudioSource.ROBOT_MIC_WIFI -> "Reconnect in Pair"
-                                state.wakeWordEnabled && !state.isWakeWordConversationActive &&
-                                    state.audioSource == AudioSource.ROBOT_MIC_WIFI -> "Standby"
-                                else -> state.audioState.name.lowercase().replace('_', ' ')
+                    val isScrolled by remember {
+                        derivedStateOf {
+                            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 40
+                        }
+                    }
+                    AnimatedVisibility(visible = !isScrolled) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        robot?.displayName ?: "MAVI",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val link = if (state.isWebSocketConnected) "Online" else "Offline"
+                                    val signal = if (state.isWebSocketConnected) robot?.wifiRssi?.let { " · $it dBm" }.orEmpty() else ""
+                                    val voice = when {
+                                        state.isMicMuted -> "Mic muted"
+                                        !state.isWebSocketConnected && state.audioSource == AudioSource.ROBOT_MIC_WIFI -> "Reconnect in Pair"
+                                        state.wakeWordEnabled && !state.isWakeWordConversationActive &&
+                                            state.audioSource == AudioSource.ROBOT_MIC_WIFI -> "Standby"
+                                        else -> state.audioState.name.lowercase().replace('_', ' ')
+                                    }
+                                    Text(
+                                        "$link$signal · $voice",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(onClick = onToggleLanguage) {
+                                    Text(if (state.language == BuddyLanguage.TAMIL) "தமிழ்" else "English")
+                                }
                             }
-                            Text("$link$signal · $voice",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = onToggleLanguage) {
-                            Text(if (state.language == BuddyLanguage.TAMIL) "தமிழ்" else "English")
+                            val model = if (state.preferCloud) "Cloud preferred" else "Local LLM"
+                            val wake = when {
+                                state.isMicMuted -> "Mic muted"
+                                state.audioSource == AudioSource.PHONE_MIC -> "Tap mic"
+                                !state.isWebSocketConnected -> "Robot mic offline"
+                                !state.wakeWordEnabled -> "Wake word off"
+                                state.isWakeWordConversationActive -> "Live · 30s turns"
+                                else -> "Say “Hey Mavi”"
+                            }
+                            Text(
+                                "$model  ·  $wake  ·  " + if (state.webGroundingEnabled) "Web on" else "Web off",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
-                    val model = if (state.preferCloud) "Cloud preferred" else "Local Qwen"
-                    val wake = when {
-                        state.isMicMuted -> "Mic muted"
-                        state.audioSource == AudioSource.PHONE_MIC -> "Tap mic"
-                        !state.isWebSocketConnected -> "Robot mic offline"
-                        !state.wakeWordEnabled -> "Wake word off"
-                        state.isWakeWordConversationActive -> "Live · 30s turns"
-                        else -> "Say “Hey Mavi”"
+                    AnimatedVisibility(visible = isScrolled) {
+                        val wsColor = when {
+                            robot?.safetyStopActive == true -> Color(0xFFEF4444)
+                            state.isWebSocketConnected -> Color(0xFF10B981)
+                            else -> Color(0xFFEF4444)
+                        }
+                        val micColor = when {
+                            state.isMicMuted -> Color(0xFFEF4444)
+                            state.isWakeWordConversationActive || state.isMicListening -> Color(0xFF38BDF8)
+                            else -> Color(0xFF64748B)
+                        }
+                        val spkColor = if (state.audioState == AudioPipelineState.SPEAKING) {
+                            Color(0xFFA78BFA)
+                        } else {
+                            Color(0xFF64748B)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            LedStatusDot(
+                                color = wsColor,
+                                label = if (state.isWebSocketConnected) "WS" else "OFF"
+                            )
+                            LedStatusDot(
+                                color = micColor,
+                                label = if (state.isMicMuted) "MUTE" else "MIC"
+                            )
+                            LedStatusDot(
+                                color = spkColor,
+                                label = "SPK"
+                            )
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = onToggleLanguage,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text(
+                                    if (state.language == BuddyLanguage.TAMIL) "தமிழ்" else "EN",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
                     }
-                    Text("$model  ·  $wake  ·  " + if (state.webGroundingEnabled) "Web on" else "Web off",
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     if (robot?.safetyStopActive == true) {
                         Text("Safety stop active. Once stationary and safe, tap BOOT on the ESP32 once. Wait for ESTOP CLEARED.", color = MaterialTheme.colorScheme.error)
                     }
@@ -1018,5 +1090,36 @@ private fun ModeBadge(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
+    }
+}
+
+@Composable
+private fun LedStatusDot(
+    color: Color,
+    label: String
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .background(color, CircleShape)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
     }
 }

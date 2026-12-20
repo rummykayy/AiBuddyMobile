@@ -1,7 +1,9 @@
 package com.buddy.mobile.feature.pairing
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.buddy.mobile.ai.conversation.RobotConnectionMode
 import com.buddy.mobile.ai.conversation.RobotManager
 import com.buddy.mobile.connectivity.ble.BleConnectionState
@@ -51,12 +53,14 @@ data class PairingUiState(
     val pairingSecretInput: String = "",
     val physicalConfirmationChecked: Boolean = false,
     val hasSavedRobotSecret: Boolean = false,
+    val hasSavedRobotConfig: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 )
 
 @HiltViewModel
 class PairingViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val bleClient: BuddyBleClient,
     private val wifiDiscoveryManager: WifiDiscoveryManager,
     private val wifiProvisioningCoordinator: WifiProvisioningCoordinator,
@@ -69,11 +73,42 @@ class PairingViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(PairingUiState())
     val uiState: StateFlow<PairingUiState> = _uiState.asStateFlow()
 
+    private val savedPrefs = context.getSharedPreferences("mavi_saved_robot", Context.MODE_PRIVATE)
+
     private var bleScanJob: Job? = null
     private var wifiScanJob: Job? = null
     private var activeBleSessionKey: ByteArray? = null
 
+    private fun saveRobotConfig(robotId: String, displayName: String, wsHost: String, wsPort: String, useTls: Boolean) {
+        if (wsHost.isBlank()) return
+        savedPrefs.edit()
+            .putString("robot_id", robotId)
+            .putString("display_name", displayName)
+            .putString("ws_host", wsHost.trim())
+            .putString("ws_port", wsPort.trim().ifBlank { "8765" })
+            .putBoolean("use_tls", useTls)
+            .apply()
+        _uiState.update { it.copy(hasSavedRobotConfig = true) }
+    }
+
+    fun reconnectSavedRobot() {
+        registerAndConnectWifiRobot(allowDevPlaintextWs = !_uiState.value.useTls)
+    }
+
     init {
+        val savedHost = savedPrefs.getString("ws_host", "") ?: ""
+        if (savedHost.isNotBlank()) {
+            _uiState.update {
+                it.copy(
+                    selectedRobotId = savedPrefs.getString("robot_id", it.selectedRobotId) ?: it.selectedRobotId,
+                    displayName = savedPrefs.getString("display_name", it.displayName) ?: it.displayName,
+                    wsHost = savedHost,
+                    wsPort = savedPrefs.getString("ws_port", "8765") ?: "8765",
+                    useTls = savedPrefs.getBoolean("use_tls", false),
+                    hasSavedRobotConfig = true
+                )
+            }
+        }
         viewModelScope.launch {
             bleClient.connectionState.collect { state ->
                 _uiState.update { it.copy(bleState = state) }
@@ -88,6 +123,7 @@ class PairingViewModel @Inject constructor(
                         bleClient.disconnect()
                     }
                     _uiState.update { cur ->
+                        saveRobotConfig(cur.selectedRobotId, cur.displayName, cur.wsHost, cur.wsPort, cur.useTls)
                         cur.copy(
                             errorMessage = null,
                             statusMessage = "Connected to ${cur.displayName} over Wi-Fi (${cur.wsHost}:${cur.wsPort})"
@@ -395,6 +431,7 @@ class PairingViewModel @Inject constructor(
 
         val scheme = if (state.useTls) "wss" else "ws"
         val url = "$scheme://${state.wsHost.trim()}:$port"
+        saveRobotConfig(robotId, state.displayName, state.wsHost, state.wsPort, state.useTls)
         val pairResult = robotManager.pairRobot(robotId, state.displayName)
         if (pairResult.isFailure) {
             _uiState.update { it.copy(errorMessage = pairResult.exceptionOrNull()?.message) }

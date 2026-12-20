@@ -32,6 +32,8 @@ import com.buddy.mobile.core.common.TraceCategory
 import com.buddy.mobile.core.common.TraceLevel
 import com.buddy.mobile.core.common.WakeWordCoordinator
 import com.buddy.mobile.core.common.WakeWordDecision
+import com.buddy.mobile.core.database.MemoryCategory
+import com.buddy.mobile.core.database.MemoryRepository
 import com.buddy.mobile.feature.settings.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -67,7 +69,8 @@ class RobotAudioBridge @Inject constructor(
     private val webSocketClient: BuddyWebSocketClient,
     private val robotManager: RobotManager,
     private val conversationRouter: ConversationRouter,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val memoryRepository: MemoryRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val started = AtomicBoolean(false)
@@ -228,7 +231,15 @@ class RobotAudioBridge @Inject constructor(
                                 wakeWordEnabled = prefs.enableWakeWord,
                                 speechStartedAtMs = event.speechStartedAtMs
                             )) {
-                                is WakeWordDecision.IgnoreAmbient -> Unit
+                                is WakeWordDecision.IgnoreAmbient -> {
+                                    BuddyTraceBus.record(
+                                        category = TraceCategory.STT,
+                                        title = "Wake word not matched (ignored)",
+                                        detail = "Heard=\"${event.text}\"",
+                                        level = TraceLevel.DEBUG,
+                                        robotId = event.robotId
+                                    )
+                                }
 
                                 is WakeWordDecision.WakeOnly -> {
                                     BuddyTraceBus.record(
@@ -270,6 +281,24 @@ class RobotAudioBridge @Inject constructor(
                                         level = TraceLevel.INFO,
                                         robotId = event.robotId
                                     )
+                                    extractMemoryFact(decision.query)?.let { fact ->
+                                        scope.launch {
+                                            memoryRepository.saveMemory(
+                                                accountId = "local-account",
+                                                robotId = event.robotId,
+                                                category = MemoryCategory.LONG_TERM,
+                                                content = fact,
+                                                sourceSummary = "voice"
+                                            )
+                                            BuddyTraceBus.record(
+                                                category = TraceCategory.SYSTEM,
+                                                title = "Memory Saved (Local)",
+                                                detail = fact,
+                                                level = TraceLevel.INFO,
+                                                robotId = event.robotId
+                                            )
+                                        }
+                                    }
                                     activeRouteJobs.remove(event.robotId)?.cancel()
                                     val routeJob = scope.launch {
                                         val sentenceChannel = Channel<String>(capacity = 32)
@@ -510,5 +539,21 @@ class RobotAudioBridge @Inject constructor(
                 format = AudioFormatConfig(languageTag = langTag, codec = codec)
             )
         )
+    }
+
+    private fun extractMemoryFact(rawQuery: String): String? {
+        val trimmed = rawQuery.trim()
+        val prefixes = listOf(
+            "remember that ",
+            "remember ",
+            "memorize that ",
+            "memorize ",
+            "save this ",
+            "save that ",
+            "note that ",
+            "நினைவில் கொள் "
+        )
+        val matched = prefixes.firstOrNull { trimmed.startsWith(it, ignoreCase = true) } ?: return null
+        return trimmed.substring(matched.length).trim().takeIf { it.length >= 3 }
     }
 }
