@@ -43,6 +43,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.buddy.mobile.ai.audio.AudioSink
 import com.buddy.mobile.ai.audio.AudioSource
 import com.buddy.mobile.core.common.BuddyLanguage
+import com.buddy.mobile.core.common.MaviRobotMode
 
 @Composable
 fun SettingsRoute(
@@ -57,6 +58,8 @@ fun SettingsRoute(
         settings = settings,
         onSelectDefaultSource = viewModel::setDefaultAudioSource,
         onSelectDefaultSink = viewModel::setDefaultAudioSink,
+        onSelectRobotMode = viewModel::setRobotMode,
+        onCameraUrlChange = viewModel::setCameraUrl,
         onSelectLanguage = viewModel::setLanguage,
         onToggleWakeWord = viewModel::setEnableWakeWord,
         onToggleWebGrounding = viewModel::setEnableWebSearchGrounding,
@@ -80,6 +83,8 @@ fun SettingsScreen(
     settings: BuddySettings,
     onSelectDefaultSource: (AudioSource) -> Unit,
     onSelectDefaultSink: (AudioSink) -> Unit,
+    onSelectRobotMode: (MaviRobotMode) -> Unit = {},
+    onCameraUrlChange: (String) -> Unit = {},
     onSelectLanguage: (BuddyLanguage) -> Unit = {},
     onToggleWakeWord: (Boolean) -> Unit = {},
     onToggleWebGrounding: (Boolean) -> Unit = {},
@@ -112,6 +117,51 @@ fun SettingsScreen(
                         "Local-First Privacy Defaults • Explicit Audio Routing",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        item {
+            OutlinedCard(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Robot Mode & Surveillance",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "${settings.robotMode.displayName}: ${settings.robotMode.description}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        MaviRobotMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.robotMode == mode,
+                                onClick = { onSelectRobotMode(mode) },
+                                label = { Text(mode.displayName) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = settings.cameraUrl,
+                        onValueChange = onCameraUrlChange,
+                        label = { Text("ESP32-CAM Snapshot URL") },
+                        placeholder = { Text("http://192.168.18.200/capture") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

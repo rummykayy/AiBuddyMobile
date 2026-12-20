@@ -432,7 +432,7 @@ fun ConversationScreen(
                                                 maxLines = 1
                                             )
                                         },
-                                        modifier = Modifier.height(28.dp)
+                                        modifier = Modifier.height(32.dp)
                                     )
                                 }
                             }

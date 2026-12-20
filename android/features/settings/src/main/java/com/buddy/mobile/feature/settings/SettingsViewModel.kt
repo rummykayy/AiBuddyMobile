@@ -5,7 +5,9 @@ import com.buddy.mobile.ai.audio.AudioSink
 import com.buddy.mobile.ai.audio.AudioSource
 import com.buddy.mobile.core.common.BuddyLanguage
 import com.buddy.mobile.core.common.BuddyTraceBus
+import com.buddy.mobile.core.common.MaviRobotMode
 import com.buddy.mobile.core.common.TraceCategory
+import com.buddy.mobile.core.common.WakeWordCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
@@ -23,6 +25,24 @@ class SettingsViewModel @Inject constructor(
 
     fun setDefaultAudioSink(sink: AudioSink) {
         settingsRepository.update { it.copy(defaultAudioSink = sink) }
+    }
+
+    fun setRobotMode(mode: MaviRobotMode) {
+        settingsRepository.update { it.copy(robotMode = mode) }
+        if (mode == MaviRobotMode.TALKATIVE) {
+            WakeWordCoordinator.activateConversationWindow(durationMs = mode.defaultWakeWindowMs)
+        } else if (mode.defaultMicMuted) {
+            WakeWordCoordinator.disarmToWakeWord()
+        }
+        BuddyTraceBus.record(
+            category = TraceCategory.SYSTEM,
+            title = "Robot Mode -> ${mode.displayName}",
+            detail = mode.description
+        )
+    }
+
+    fun setCameraUrl(url: String) {
+        settingsRepository.update { it.copy(cameraUrl = url.trim()) }
     }
 
     fun setLanguage(language: BuddyLanguage) {
