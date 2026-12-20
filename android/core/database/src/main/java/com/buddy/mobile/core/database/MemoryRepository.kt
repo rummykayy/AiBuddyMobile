@@ -563,7 +563,7 @@ class LocalFirstMemoryRepository @Inject constructor(
                 accountId = turn.accountId,
                 robotId = turn.robotId,
                 sessionId = turn.sessionId,
-                title = existingConv?.title ?: "Buddy Session",
+                title = existingConv?.title ?: "MAVI Session",
                 startedAtEpochMs = existingConv?.startedAtEpochMs ?: turn.timestampMs,
                 lastMessageAtEpochMs = turn.timestampMs,
                 isArchived = false

@@ -23,7 +23,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "Buddy Cloud API"
+    app_name: str = "MAVI Cloud API"
     app_version: str = "0.1.0"
     buddy_env: str = Field(default="development", alias="BUDDY_ENV")
 

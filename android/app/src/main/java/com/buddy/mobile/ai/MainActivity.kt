@@ -6,7 +6,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -26,10 +25,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -89,6 +92,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -188,8 +192,9 @@ fun BuddyAppShell(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val topLevelDestinations = BuddyDestination.entries.filter { it.showInTopLevelNav }
-    val currentBuddyDest = BuddyDestination.entries.firstOrNull { it.route == currentDestination?.route }
-        ?: BuddyDestination.DASHBOARD
+    val currentBuddyDest = BuddyDestination.entries.firstOrNull { dest ->
+        currentDestination?.hierarchy?.any { it.route == dest.route } == true
+    } ?: BuddyDestination.DASHBOARD
     val isSecondaryScreen = !currentBuddyDest.showInTopLevelNav
 
     fun navigateTopLevel(dest: BuddyDestination) {
@@ -262,13 +267,13 @@ fun BuddyAppShell(
                             }
                             Column {
                                 Text(
-                                    text = "Buddy AI",
+                                    text = "MAVI AI",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "ESP32-S3-N16R8 Host",
+                                    text = "ESP32-S3-N16R8 Robot Host",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -409,8 +414,10 @@ fun BuddyAppShell(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
+            val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
             Scaffold(
+                modifier = Modifier.imePadding(),
                 containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
                     Column {
@@ -431,9 +438,9 @@ fun BuddyAppShell(
                                     Column {
                                         Text(
                                             text = when (currentBuddyDest) {
-                                                BuddyDestination.DASHBOARD -> "Buddy Command"
+                                                BuddyDestination.DASHBOARD -> "MAVI Command"
                                                 BuddyDestination.PAIRING -> "Pair Robot"
-                                                BuddyDestination.CONVERSATION -> "Talk Live"
+                                                BuddyDestination.CONVERSATION -> "MAVI Live"
                                                 BuddyDestination.MODELS -> "Local Models"
                                                 BuddyDestination.SETTINGS -> "Settings"
                                                 else -> currentBuddyDest.label
@@ -549,17 +556,21 @@ fun BuddyAppShell(
                     }
                 },
                 bottomBar = {
-                    if (!useRail && !isSecondaryScreen) {
+                    if (!useRail && !isSecondaryScreen && !imeVisible) {
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             tonalElevation = 4.dp,
                             shadowElevation = 8.dp,
-                            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
                             NavigationBar(
                                 containerColor = Color.Transparent,
-                                tonalElevation = 0.dp
+                                tonalElevation = 0.dp,
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
                             ) {
                                 val itemColors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,

@@ -148,7 +148,7 @@ class LiveWebGrounder @Inject constructor(
         val norm = query.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
         val stripped = norm.removePrefix("hi ").removePrefix("hello ").removePrefix("hey ").trim()
         val casualExact = setOf(
-            "hi", "hello", "hey", "hi there", "hello buddy", "hi buddy", "hey buddy",
+            "hi", "hello", "hey", "hi there", "hello mavi", "hi mavi", "hey mavi", "hello buddy", "hi buddy", "hey buddy",
             "how are you", "how are u", "how are you doing", "how r u", "are you there",
             "good morning", "good afternoon", "good evening", "good night",
             "thanks", "thank you", "ok", "okay", "bye", "goodbye",

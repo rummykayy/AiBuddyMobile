@@ -17,10 +17,6 @@ import com.buddy.mobile.ai.conversation.ConversationTurn
 import com.buddy.mobile.ai.conversation.RobotConnectionMode
 import com.buddy.mobile.ai.conversation.RobotManager
 import com.buddy.mobile.ai.conversation.RobotSessionState
-import com.buddy.mobile.connectivity.protocol.AudioEndPayload
-import com.buddy.mobile.connectivity.protocol.AudioStartPayload
-import com.buddy.mobile.connectivity.protocol.BuddyMessageTypes
-import com.buddy.mobile.connectivity.protocol.ProtocolSerializer
 import com.buddy.mobile.connectivity.websocket.BuddyWebSocketClient
 import com.buddy.mobile.connectivity.websocket.WebSocketConnectionState
 import com.buddy.mobile.core.common.BuddyConversationPhase
@@ -49,12 +45,13 @@ data class ConversationUiState(
     val activeRobot: RobotSessionState? = null,
     val turns: List<ConversationTurn> = emptyList(),
     val audioSource: AudioSource = AudioSource.ROBOT_MIC_WIFI,
-    val audioSink: AudioSink = AudioSink.PHONE_SPEAKER,
+    val audioSink: AudioSink = AudioSink.ROBOT_SPEAKER_WIFI,
     val audioState: AudioPipelineState = AudioPipelineState.IDLE,
     val preferCloud: Boolean = false,
     val draftMessage: String = "",
     val isRouting: Boolean = false,
     val isMicListening: Boolean = false,
+    val isMicMuted: Boolean = false,
     val isWebSocketConnected: Boolean = false,
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
     val webGroundingEnabled: Boolean = true,
@@ -75,7 +72,7 @@ class ConversationViewModel @Inject constructor(
 
     private data class LocalUiControls(
         val audioSource: AudioSource = AudioSource.ROBOT_MIC_WIFI,
-        val audioSink: AudioSink = AudioSink.PHONE_SPEAKER,
+        val audioSink: AudioSink = AudioSink.ROBOT_SPEAKER_WIFI,
         val preferCloud: Boolean = false,
         val draftMessage: String = "",
         val isRouting: Boolean = false,
@@ -120,13 +117,15 @@ class ConversationViewModel @Inject constructor(
     val uiState: StateFlow<ConversationUiState> = combine(
         baseFlow,
         BuddyRuntimeConfig.prefs,
-        BuddyRuntimeConfig.conversationWindow
-    ) { base, prefs, win ->
+        BuddyRuntimeConfig.conversationWindow,
+        audioPipeline.isMicMuted
+    ) { base, prefs, win, muted ->
         base.copy(
+            isMicMuted = muted,
             language = prefs.language,
             webGroundingEnabled = prefs.enableWebSearchGrounding,
             wakeWordEnabled = prefs.enableWakeWord,
-            isWakeWordConversationActive = prefs.enableWakeWord &&
+            isWakeWordConversationActive = !muted && prefs.enableWakeWord &&
                 win.phase == BuddyConversationPhase.ACTIVE_CONVERSATION &&
                 System.currentTimeMillis() < win.expiresAtMs
         )
@@ -284,27 +283,50 @@ class ConversationViewModel @Inject constructor(
         if (!prefs.enableWakeWord) {
             BuddyRuntimeConfig.update { it.copy(enableWakeWord = true) }
             WakeWordCoordinator.disarmToWakeWord()
-            controls.update { it.copy(lastEventBanner = "Wake word \"Buddy\" enabled — say \"Buddy\" to talk") }
+            controls.update { it.copy(lastEventBanner = "Wake word \"Mavi\" enabled — say \"Mavi\" to talk") }
             return
         }
         if (WakeWordCoordinator.isConversationActive()) {
             WakeWordCoordinator.disarmToWakeWord()
-            controls.update { it.copy(lastEventBanner = "Standing by — say \"Buddy\" to start conversation") }
+            controls.update { it.copy(lastEventBanner = "Standing by — say \"Mavi\" to start conversation") }
         } else {
             WakeWordCoordinator.activateConversationWindow()
             controls.update { it.copy(lastEventBanner = null) }
         }
     }
 
+    fun toggleMicMute() = setMicMuted(!audioPipeline.isMicMuted.value)
+
+    fun setMicMuted(muted: Boolean) {
+        audioPipeline.setMicMuted(muted)
+        if (muted) {
+            WakeWordCoordinator.disarmToWakeWord()
+            controls.update {
+                it.copy(
+                    isMicListening = false,
+                    partialTranscript = null,
+                    lastEventBanner = "Microphone muted — tap Mic button to unmute"
+                )
+            }
+        } else {
+            controls.update { it.copy(lastEventBanner = "Microphone active") }
+        }
+    }
+
     private fun applyAudioRouting(robotId: String, source: AudioSource, sink: AudioSink) {
         val langTag = BuddyRuntimeConfig.prefs.value.language.tag
+        val existingCodec = audioPipeline.activeRouting.value
+            ?.takeIf { it.robotId == robotId }
+            ?.format
+            ?.codec
+            ?: "pcm_s16le"
         audioPipeline.configureRouting(
             AudioRoutingConfig(
                 robotId = robotId,
                 source = source,
                 sink = sink,
                 allowCloudAudioStreaming = false,
-                format = AudioFormatConfig(languageTag = langTag)
+                format = AudioFormatConfig(languageTag = langTag, codec = existingCodec)
             )
         )
     }
@@ -341,12 +363,14 @@ class ConversationViewModel @Inject constructor(
 
     // RobotAudioBridge owns the continuous wake stream. The mic button only changes the window.
     fun toggleRobotMicListening() {
+        if (audioPipeline.isMicMuted.value) return
         if (webSocketClient.connectionState.value != WebSocketConnectionState.CONNECTED) return
         if (controls.value.audioSource != AudioSource.ROBOT_MIC_WIFI) return
         toggleWakeWordConversationState()
     }
 
     fun onMicListeningChanged(listening: Boolean) {
+        if (listening && audioPipeline.isMicMuted.value) return
         if (listening) {
             val robotId = ensureActiveOrPhoneSession()
             val wsConnected = webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED

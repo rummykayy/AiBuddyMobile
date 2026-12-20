@@ -87,20 +87,29 @@ class RobotAudioBridge @Inject constructor(
 
         // The OLED follows the conversation window, not the continuous wake-word stream.
         scope.launch {
-            combine(webSocketClient.connectionState, BuddyRuntimeConfig.conversationWindow,
-                BuddyRuntimeConfig.prefs) { connection, window, prefs ->
-                Triple(connection, window, prefs.enableWakeWord)
-            }.collectLatest { (connection, window, wakeEnabled) ->
+            combine(
+                webSocketClient.connectionState,
+                BuddyRuntimeConfig.conversationWindow,
+                BuddyRuntimeConfig.prefs,
+                audioPipeline.isMicMuted
+            ) { connection, window, prefs, muted ->
+                listOf(connection, window, prefs.enableWakeWord, muted)
+            }.collectLatest { tuple ->
+                val connection = tuple[0] as WebSocketConnectionState
+                val window = tuple[1] as com.buddy.mobile.core.common.BuddyConversationWindowState
+                val wakeEnabled = tuple[2] as Boolean
+                val muted = tuple[3] as Boolean
                 if (connection != WebSocketConnectionState.CONNECTED) return@collectLatest
                 do {
                     val remaining = when {
+                        muted -> 0L
                         !wakeEnabled -> WakeWordCoordinator.DEFAULT_CONVERSATION_WINDOW_MS
                         window.phase != BuddyConversationPhase.ACTIVE_CONVERSATION -> 0L
                         else -> (window.expiresAtMs - System.currentTimeMillis()).coerceIn(
                             0L, WakeWordCoordinator.DEFAULT_CONVERSATION_WINDOW_MS)
                     }
                     webSocketClient.sendEnvelope("voice.window", buildJsonObject { put("remaining_ms", remaining) })
-                    if (wakeEnabled) break
+                    if (wakeEnabled || muted) break
                     delay(3000)
                 } while (true)
             }
@@ -209,6 +218,7 @@ class RobotAudioBridge @Inject constructor(
 
                     is AudioPipelineEvent.TranscriptReady -> {
                         if (event.isFinal && event.text.isNotBlank() &&
+                            !audioPipeline.isMicMuted.value &&
                             webSocketClient.connectionState.value == WebSocketConnectionState.CONNECTED &&
                             audioPipeline.activeRouting.value?.robotId == event.robotId) {
                             val prefs = BuddyRuntimeConfig.prefs.value
@@ -223,7 +233,7 @@ class RobotAudioBridge @Inject constructor(
                                 is WakeWordDecision.WakeOnly -> {
                                     BuddyTraceBus.record(
                                         category = TraceCategory.AI_WEB,
-                                        title = "Wake Word \"Buddy\" -> Conversation Active",
+                                        title = "Wake Word \"Mavi\" -> Live Conversation Active",
                                         detail = "Heard=\"${event.text}\" | Reply=\"${decision.ackPrompt}\"",
                                         level = TraceLevel.INFO,
                                         robotId = event.robotId
@@ -237,7 +247,7 @@ class RobotAudioBridge @Inject constructor(
                                 is WakeWordDecision.EndConversation -> {
                                     BuddyTraceBus.record(
                                         category = TraceCategory.AI_WEB,
-                                        title = "Conversation Ended -> Standby (\"Buddy\")",
+                                        title = "Conversation Ended -> Standby (\"Mavi\")",
                                         detail = "\"${event.text}\"",
                                         level = TraceLevel.INFO,
                                         robotId = event.robotId
@@ -250,7 +260,7 @@ class RobotAudioBridge @Inject constructor(
                                 is WakeWordDecision.RouteToAi -> {
                                     val traceTitle = when {
                                         !prefs.enableWakeWord -> "Routing ESP32 Voice -> AI"
-                                        decision.triggeredByWakeWord -> "Wake Word \"Buddy\" + Query -> AI"
+                                        decision.triggeredByWakeWord -> "Wake Word \"Mavi\" + Query -> AI"
                                         else -> "Conversation Follow-Up -> AI"
                                     }
                                     BuddyTraceBus.record(
@@ -330,6 +340,7 @@ class RobotAudioBridge @Inject constructor(
         // 2. Inbound ESP32-S3 mic frames -> AudioPipeline
         scope.launch {
             webSocketClient.inboundAudio.collect { frame ->
+                if (audioPipeline.isMicMuted.value) return@collect
                 inboundFrameCounter.incrementAndGet()
                 val robotId = robotManager.activeRobotId.value
                     ?: robotManager.robots.value.keys.firstOrNull()
@@ -392,7 +403,7 @@ class RobotAudioBridge @Inject constructor(
                         configureRoutingForRobot(activeId)
                     }
                     val targetId = activeId ?: "buddy-esp32s3-01"
-                    val robotName = robotManager.getSessionState(targetId)?.displayName ?: "Buddy ESP32-S3"
+                    val robotName = robotManager.getSessionState(targetId)?.displayName ?: "MAVI ESP32-S3"
                     val hasMic = ContextCompat.checkSelfPermission(
                         context,
                         Manifest.permission.RECORD_AUDIO
@@ -404,7 +415,7 @@ class RobotAudioBridge @Inject constructor(
                                 context = context,
                                 robotId = targetId,
                                 robotName = robotName,
-                                includeMicrophone = hasMic
+                                includeMicrophone = hasMic && !audioPipeline.isMicMuted.value
                             )
                         )
                     }.onFailure { err ->
@@ -431,18 +442,20 @@ class RobotAudioBridge @Inject constructor(
             }
         }
 
-        // 5. Auto-start/stop continuous hands-free ESP32 mic streaming when ROBOT_MIC_WIFI is active over WS
+        // 5. Auto-start/stop continuous hands-free ESP32 mic streaming when ROBOT_MIC_WIFI is active & unmuted
         scope.launch {
             combine(
                 webSocketClient.connectionState,
-                audioPipeline.activeRouting
-            ) { connState, routing -> connState to routing }
-                .collect { (connState, routing) ->
+                audioPipeline.activeRouting,
+                audioPipeline.isMicMuted
+            ) { connState, routing, muted -> Triple(connState, routing, muted) }
+                .collect { (connState, routing, muted) ->
                     val shouldStream = connState == WebSocketConnectionState.CONNECTED &&
                         routing?.source == AudioSource.ROBOT_MIC_WIFI &&
-                        routing.robotId != "buddy-phone-local"
-                    if (shouldStream && activeInboundMicStreamId == null) {
-                        val streamId = "mic-auto-${routing!!.robotId}-${System.currentTimeMillis()}"
+                        routing.robotId != "buddy-phone-local" &&
+                        !muted
+                    if (shouldStream && routing != null && activeInboundMicStreamId == null) {
+                        val streamId = "mic-auto-${routing.robotId}-${System.currentTimeMillis()}"
                         val startPayload = ProtocolSerializer.encodePayload(
                             AudioStartPayload(
                                 streamId = streamId,
@@ -465,7 +478,10 @@ class RobotAudioBridge @Inject constructor(
                         activeInboundMicStreamId = null
                         if (connState == WebSocketConnectionState.CONNECTED && oldId != null) {
                             val endPayload = ProtocolSerializer.encodePayload(
-                                AudioEndPayload(streamId = oldId, reason = "routing_changed")
+                                AudioEndPayload(
+                                    streamId = oldId,
+                                    reason = if (muted) "mic_muted" else "routing_changed"
+                                )
                             )
                             webSocketClient.sendEnvelope(BuddyMessageTypes.AUDIO_END, endPayload)
                         }

@@ -72,8 +72,8 @@ fun ModelsScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             OutlinedCard(
@@ -89,9 +89,9 @@ fun ModelsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Adaptive Qwen Models", style = MaterialTheme.typography.headlineSmall)
+                        Text("MAVI Local AI Models", style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            "On-Device llama.cpp GGUF Engine",
+                            "Default: Qwen 2.5 0.5B • Optional faster LLMs below",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -114,7 +114,7 @@ fun ModelsScreen(
 
         state.statusMessage?.let { msg ->
             item {
-                val isError = msg.contains("failed", ignoreCase = true) || msg.contains("unavailable", ignoreCase = true)
+                val isError = msg.contains("failed", ignoreCase = true) || msg.contains("unavailable", ignoreCase = true) || msg.contains("consent", ignoreCase = true)
                 OutlinedCard(
                     colors = CardDefaults.outlinedCardColors(
                         containerColor = if (isError) {
@@ -331,6 +331,63 @@ fun ModelsScreen(
                         } else if (!model.isActive) {
                             Button(onClick = { onActivate(model.modelId) }, enabled = !state.isBusy) {
                                 Text("Activate")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.snapshot.catalog.isEmpty()) {
+            item {
+                Text(
+                    text = "Available Local Models (Offline Catalogue)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            val builtInModels = listOf(
+                Triple("qwen2.5-0.5b-instruct-q4_k_m", "Qwen 2.5 0.5B Instruct (Q4_K_M)", "DEFAULT • 468 MB • 4 GB RAM • Fast baseline"),
+                Triple("smollm2-360m-instruct-q4_k_m", "SmolLM2 360M Instruct (Q4_K_M)", "ULTRA-FAST • 240 MB • 3 GB RAM • Lowest latency"),
+                Triple("llama-3.2-1b-instruct-q4_k_m", "Llama 3.2 1B Instruct (Q4_K_M)", "FAST • 810 MB • 4 GB RAM • Natural voice chat"),
+                Triple("qwen2.5-1.5b-instruct-q4_k_m", "Qwen 2.5 1.5B Instruct (Q4_K_M)", "RECOMMENDED • 986 MB • 6 GB RAM • Smart replies"),
+                Triple("qwen2.5-3b-instruct-q4_k_m", "Qwen 2.5 3B Instruct (Q4_K_M)", "PRO • 1.93 GB • 8 GB RAM • Best reasoning")
+            )
+            items(builtInModels, key = { it.first }) { (id, title, meta) ->
+                val isDefault = id == "qwen2.5-0.5b-instruct-q4_k_m"
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        if (isDefault) 1.5.dp else 1.dp,
+                        if (isDefault) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            if (isDefault) {
+                                ModelPill(
+                                    text = "DEFAULT",
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
+                        Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { onRefresh() }, enabled = !state.isBusy) {
+                                Text("Sync Catalogue to Download")
+                            }
+                            if (isDefault) {
+                                OutlinedButton(onClick = { onActivate(id) }, enabled = !state.isBusy) {
+                                    Text("Use Default")
+                                }
                             }
                         }
                     }

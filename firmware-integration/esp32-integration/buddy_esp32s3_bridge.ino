@@ -58,7 +58,7 @@
 //  TARGET & N16R8 BOARD SANITY GUARDS
 // ============================================================================
 #if !defined(CONFIG_IDF_TARGET_ESP32S3)
-#error "Buddy firmware targets ESP32-S3-N16R8 only. Select Board: ESP32S3 Dev Module."
+#error "MAVI AI firmware targets ESP32-S3-N16R8 only. Select Board: ESP32S3 Dev Module."
 #endif
 
 #if !defined(BOARD_HAS_PSRAM)
@@ -535,6 +535,7 @@ static volatile uint32_t spkStreamStartMs = 0;
 static volatile bool speakerStreamActive = false;
 static volatile bool spkPrebuffering = false;
 static volatile bool spkFlushTail = false;
+static volatile uint32_t spkStreamIdHash = 0;
 static uint32_t speakerRxFrames = 0;
 static uint32_t speakerRxBytes = 0;
 static uint32_t outboundSeq = 1;
@@ -1073,7 +1074,7 @@ static void setupBuddyOled() {
 
     oledClear();
     oledHasPrev = false;
-    oledDrawStr(14, 12, "BUDDY AI ROBOT");
+    oledDrawStr(18, 12, "MAVI AI ROBOT");
     oledDrawStr(14, 28, "ESP32-S3-N16R8");
     oledDrawStr(14, 44, "DUAL-CORE BOOT");
     oledFlush();
@@ -1302,7 +1303,7 @@ static void renderBuddyOled55Fps(uint32_t now, float dt) {
             (carState == CAR_RIGHT)    ? "TURN RIGHT >>" : "MOVING";
         oledDrawStr(22, 56, mLbl);
     } else if (phoneSessionActive && robotMicStreaming && voiceStateKnown && !safetyStopLatched) {
-        oledDrawStr(20, 56, listeningNow(now) ? "SPEAK NOW" : "SAY HEY BUDDY");
+        oledDrawStr(20, 56, listeningNow(now) ? "SPEAK NOW" : "SAY HEY MAVI");
     } else if (!phoneSessionActive && WiFi.status() == WL_CONNECTED) {
         char wsLbl[24];
         snprintf(wsLbl, sizeof(wsLbl), "%s:%u RDY", buddyUseTls ? "WSS" : "WS", buddyWsPort);
@@ -2428,6 +2429,7 @@ static void handleWsTextPayload(uint8_t num, const uint8_t *payload, size_t leng
                 adminMicStreamIdHash = hashStreamId(streamId);
                 adminMicStreaming = true;
             } else {
+                micUplinkRing.clear();
                 micTargetClientNum = num;
                 micStreamIdHash = hashStreamId(streamId);
                 micFrameSeq = 0;
@@ -2437,6 +2439,7 @@ static void handleWsTextPayload(uint8_t num, const uint8_t *payload, size_t leng
             }
         } else if (strcmp(direction, "phone_to_robot") == 0) {
             spkJitterRing.clear();
+            spkStreamIdHash = strlen(streamId) > 0 ? hashStreamId(streamId) : 0;
             spkStreamStartMs = millis();
             spkPrebuffering = true;
             spkFlushTail = false;
@@ -2449,18 +2452,28 @@ static void handleWsTextPayload(uint8_t num, const uint8_t *payload, size_t leng
     } else if (strcmp(msgType, "audio.end") == 0) {
         const char *streamId = env["payload"]["stream_id"] | "";
         const char *reason = env["payload"]["reason"] | "completed";
+        const uint32_t endHash = strlen(streamId) > 0 ? hashStreamId(streamId) : 0;
+        const bool isAdminMicEnd = strncmp(streamId, "admin-mic-", 10) == 0;
+        const bool isPhoneMicEnd = (endHash != 0 && endHash == micStreamIdHash) || strncmp(streamId, "mic-auto-", 9) == 0;
         onBuddyAudioEnd(streamId, reason);
-        if (speakerRxFrames > 0) {
-            Serial.printf("[BuddyBridge] Speaker RX ended (frames=%u bytes=%u)\n",
-                          (unsigned)speakerRxFrames, (unsigned)speakerRxBytes);
-            speakerRxFrames = 0;
-            speakerRxBytes = 0;
-        }
-        spkFlushTail = true;
-        if (adminMicStreaming && strncmp(streamId, "admin-mic-", 10) == 0) {
+        if (isAdminMicEnd && adminMicStreaming) {
             adminMicStreaming = false;
-        } else if (robotMicStreaming && (strlen(streamId) == 0 || hashStreamId(streamId) == micStreamIdHash)) {
+        } else if (isPhoneMicEnd && robotMicStreaming) {
             sendBuddyMicPcm16(nullptr, 0, true);
+            micUplinkRing.clear();
+            robotMicStreaming = false;
+        } else if (!isAdminMicEnd && !isPhoneMicEnd &&
+                   (endHash == 0 || spkStreamIdHash == 0 || endHash == spkStreamIdHash)) {
+            if (speakerRxFrames > 0) {
+                Serial.printf("[BuddyBridge] Speaker RX ended (frames=%u bytes=%u)\n",
+                              (unsigned)speakerRxFrames, (unsigned)speakerRxBytes);
+                speakerRxFrames = 0;
+                speakerRxBytes = 0;
+            }
+            spkFlushTail = true;
+        } else if (robotMicStreaming && strlen(streamId) == 0) {
+            sendBuddyMicPcm16(nullptr, 0, true);
+            micUplinkRing.clear();
             robotMicStreaming = false;
         }
     } else if (strcmp(msgType, "connection.heartbeat") == 0) {
@@ -3461,7 +3474,7 @@ void setup() {
     delay(250);
 
     Serial.println("=======================================================");
-    Serial.println("  Buddy Mobile AI - ESP32-S3-N16R8 Dual-Core Firmware  ");
+    Serial.println("  MAVI AI - ESP32-S3-N16R8 Dual-Core Firmware  ");
     Serial.println("=======================================================");
     printPinMapToSerial();
 

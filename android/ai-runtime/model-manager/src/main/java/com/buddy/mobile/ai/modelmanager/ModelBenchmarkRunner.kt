@@ -311,7 +311,7 @@ class ModelBenchmarkRunner @Inject constructor(
     }
 
     companion object {
-        const val DEFAULT_BENCHMARK_PROMPT = "Explain in two short sentences how Buddy Robot helps around the home."
+        const val DEFAULT_BENCHMARK_PROMPT = "Explain in two short sentences how MAVI Robot helps around the home."
         const val DEFAULT_BENCHMARK_MAX_TOKENS = 64
     }
 }

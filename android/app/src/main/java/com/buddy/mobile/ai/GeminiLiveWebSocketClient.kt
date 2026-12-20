@@ -325,7 +325,7 @@ class GeminiLiveWebSocketClient(
                     add(buildJsonObject {
                         put(
                             "text",
-                            "You are Buddy, a friendly physical robot assistant. Answer clearly and concisely in 1 to 3 sentences suitable for spoken playback."
+                            "You are MAVI, a friendly physical robot assistant. Answer clearly and concisely in 1 to 3 sentences suitable for spoken playback."
                         )
                     })
                 })

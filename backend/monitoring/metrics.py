@@ -10,7 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 HTTP_REQUESTS_TOTAL = Counter(
     "buddy_http_requests_total",
-    "Total HTTP requests handled by Buddy Cloud API",
+    "Total HTTP requests handled by MAVI Cloud API",
     ["method", "path", "status_code"],
 )
 

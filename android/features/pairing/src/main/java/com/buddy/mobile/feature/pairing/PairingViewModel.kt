@@ -40,7 +40,7 @@ data class PairingUiState(
     val pairedCount: Int = 0,
     val maxPairedRobots: Int = BuddyLimits.MAX_PAIRED_ROBOTS,
     val selectedRobotId: String = "buddy-esp32s3-01",
-    val displayName: String = "Buddy Mini 1",
+    val displayName: String = "MAVI Mini 1",
     val wifiSsid: String = "",
     val wifiPsk: String = "",
     val wsHost: String = "",
@@ -290,7 +290,7 @@ class PairingViewModel @Inject constructor(
                         firmwareVersion = info.firmwareVersion,
                         pairingProof = proofHex
                     )
-                    val cloudNote = if (cloudSynced) " & registered on Buddy Cloud" else ""
+                    val cloudNote = if (cloudSynced) " & registered on MAVI Cloud" else ""
                     _uiState.update {
                         it.copy(
                             selectedRobotId = session.robotId,

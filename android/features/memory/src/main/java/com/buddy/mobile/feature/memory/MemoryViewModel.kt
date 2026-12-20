@@ -253,7 +253,7 @@ class MemoryViewModel @Inject constructor(
         val state = _uiState.value
         if (tokenVault.getAccessToken().isNullOrBlank()) {
             _uiState.update {
-                it.copy(errorMessage = "Sign in on Onboarding to sync memories with Buddy Cloud.")
+                it.copy(errorMessage = "Sign in on Onboarding to sync memories with MAVI Cloud.")
             }
             return
         }

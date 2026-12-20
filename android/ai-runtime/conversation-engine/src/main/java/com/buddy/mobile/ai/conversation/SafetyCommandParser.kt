@@ -54,7 +54,7 @@ class SafetyAndAllowlistCommandParser @Inject constructor() {
         // Strip polite / robot prefixes ("please", "buddy", "car", "robot") for short command utterances
         val commandCore = normalized
             .removePrefix("please ")
-            .removePrefix("buddy ")
+            .removePrefix("mavi ").removePrefix("buddy ")
             .removePrefix("please ")
             .removePrefix("car ")
             .removePrefix("robot ")

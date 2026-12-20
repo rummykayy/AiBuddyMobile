@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Buddy Mobile AI — Laptop Test Bench</title>
+<title>MAVI AI — Laptop Test Bench</title>
 <style>
   :root { color-scheme: dark; }
   body { font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #e6e8ec; margin: 0; padding: 20px; }
@@ -27,8 +27,8 @@
 <body>
 <main>
   <div>
-    <h1>Buddy Mobile AI — Laptop Test Bench <span class="pill">Local Dev Only</span></h1>
-    <div class="sub">Test Buddy Cloud API (FastAPI + Postgres + Redis + MinIO) and Mock ESP32-S3 WebSocket robot directly from your laptop before Play Store release.</div>
+    <h1>MAVI AI — Laptop Test Bench <span class="pill">Local Dev Only</span></h1>
+    <div class="sub">Test MAVI Cloud API (FastAPI + Postgres + Redis + MinIO) and Mock ESP32-S3 WebSocket robot directly from your laptop before Play Store release.</div>
   </div>
 
   <div class="grid">
@@ -67,7 +67,7 @@
         <button onclick="createMemory()">Save Memory</button>
         <button class="secondary" onclick="apiGet('/api/v1/memory', 'cloudOut')">List Memories</button>
       </div>
-      <pre id="cloudOut">Sign in first to call authenticated Buddy Cloud APIs.</pre>
+      <pre id="cloudOut">Sign in first to call authenticated MAVI Cloud APIs.</pre>
     </section>
 
     <section class="card">
@@ -134,7 +134,7 @@ async function registerRobot() {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + accessToken },
     body: JSON.stringify({
       robot_uid: robotUid,
-      name: 'Buddy N16R8',
+      name: 'MAVI N16R8',
       firmware_version: '1.0.0-n16r8',
       pairing_proof: 'laptop-bench-pairing-proof'
     })

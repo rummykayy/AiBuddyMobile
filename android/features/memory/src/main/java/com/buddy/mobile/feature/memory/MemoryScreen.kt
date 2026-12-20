@@ -95,7 +95,7 @@ fun MemoryScreen(
             title = { Text("Delete Memory?") },
             text = {
                 Text(
-                    "This memory will be erased locally and marked for deletion across Buddy Cloud " +
+                    "This memory will be erased locally and marked for deletion across MAVI Cloud " +
                         "and authorized devices."
                 )
             },

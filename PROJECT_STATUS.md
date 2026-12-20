@@ -1,4 +1,4 @@
-# Project Status — Buddy Mobile AI
+# Project Status — MAVI AI
 
 **Last Updated:** 2026-12-15
 **Release decision** — Hold for [physical and commercial qualification](docs/testing/SALE_READINESS.md).
@@ -17,7 +17,7 @@
 - Implemented `buddy_llama_jni.cpp` / `BuddyLlama` / `BuddyLlamaManager` with cross-turn KV-cache prefix reuse (`cached_tokens` + `llama_memory_seq_rm`) and `:ai-runtime:inference-engine` (`LocalInferenceEngine`).
 - Implemented `:ai-runtime:inference-scheduler` (max 1 active local generation, max 3 queued requests, per-robot isolation) and `:ai-runtime:model-manager` (`DeviceCapabilityProfiler`, `ModelSelector`, `ModelManifestVerifier` with Ed25519 + SHA-256 verification, `DeviceQualificationRegistry`, `ModelBenchmarkRunner`, `ModelActivationManager`).
 
-### Phases 5–8 — Audio, Multi-Robot Router, Memory, Security & Buddy Cloud
+### Phases 5–8 — Audio, Multi-Robot Router, Memory, Security & MAVI Cloud
 - `:ai-runtime:audio-engine` (`AudioPipeline`, `SentenceChunker` + streaming TTS, live streaming `SpeechRecognizer` + API 29–32 fallback, `EnergyFrameVadDetector`, `AudioCodec` PCM16/Opus, `BoundedAudioJitterBuffer`, barge-in cancellation) and `:ai-runtime:conversation-engine` (`RobotManager` persisted in Room via `LocalFirstMemoryRepository` up to 5 paired robots, `SafetyAndAllowlistCommandParser`, `ConversationRouter`).
 - Compose UIs & Hilt ViewModels across all 8 `:features:*` modules and `:app` adaptive `NavigationBar`/`NavigationRail` shell, including `POST /api/v1/devices/robots/pair` cloud robot registration, `GeminiLiveWebSocketClient` (bidirectional 16 kHz PCM16 + barge-in + ephemeral token + usage metering), and custom-secret BLE pairing confirmation dialog.
 - `:core:security` (`SecureTokenVault` with per-robot BLE secret & cloud robot ID mapping, `Sha256Digest`, `SignatureVerifier`), `:core:database` (Room `BuddyDatabase`, `LocalFirstMemoryRepository`), `:core:network` (`OkHttpBuddyCloudClient` aligned 1:1 with FastAPI backend DTOs & quotas).

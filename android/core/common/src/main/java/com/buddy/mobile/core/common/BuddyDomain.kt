@@ -66,7 +66,7 @@ data class BuddyRuntimePrefs(
     val enableLaptopTraceStream: Boolean = false,
     val laptopTraceUrl: String = "http://192.168.18.9:8787",
     val enableWakeWord: Boolean = true,
-    val wakeWord: String = "Buddy"
+    val wakeWord: String = "MAVI"
 )
 
 object BuddyRuntimeConfig {

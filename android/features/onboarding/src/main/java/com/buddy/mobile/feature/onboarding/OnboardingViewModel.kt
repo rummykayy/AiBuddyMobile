@@ -129,7 +129,7 @@ class OnboardingViewModel @Inject constructor(
                     RegisterRequestDto(
                         email = trimmedEmail,
                         password = current.password,
-                        displayName = current.displayName.trim().ifBlank { "Buddy User" }
+                        displayName = current.displayName.trim().ifBlank { "MAVI User" }
                     )
                 )
             }

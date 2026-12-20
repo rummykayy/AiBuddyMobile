@@ -22,7 +22,7 @@ object BuddyNetworkJson {
 data class RegisterRequestDto(
     val email: String,
     val password: String,
-    @SerialName("display_name") val displayName: String = "Buddy User",
+    @SerialName("display_name") val displayName: String = "MAVI User",
     @SerialName("device_id") val deviceId: String? = null
 )
 

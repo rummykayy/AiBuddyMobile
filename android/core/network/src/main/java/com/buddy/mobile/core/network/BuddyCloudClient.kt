@@ -35,7 +35,7 @@ data class BuddyCloudConfig(
     init {
         val parsed = baseUrl.toHttpUrl()
         require(allowCleartextForDev || parsed.isHttps) {
-            "Buddy Cloud baseUrl must use HTTPS in production builds (got $baseUrl)"
+            "MAVI Cloud baseUrl must use HTTPS in production builds (got $baseUrl)"
         }
     }
 
@@ -302,7 +302,7 @@ class OkHttpBuddyCloudClient @Inject constructor(
                                     BuddyCloudException(
                                         statusCode = resp.code,
                                         errorBody = bodyString.ifBlank { null },
-                                        message = "Buddy Cloud HTTP ${resp.code} for ${request.url.encodedPath}"
+                                        message = "MAVI Cloud HTTP ${resp.code} for ${request.url.encodedPath}"
                                     )
                                 )
                             }

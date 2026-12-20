@@ -105,6 +105,9 @@ class AudioPipeline(
     private val _state = MutableStateFlow(AudioPipelineState.IDLE)
     val state: StateFlow<AudioPipelineState> = _state.asStateFlow()
 
+    private val _isMicMuted = MutableStateFlow(false)
+    val isMicMuted: StateFlow<Boolean> = _isMicMuted.asStateFlow()
+
     private val _events = MutableSharedFlow<AudioPipelineEvent>(
         extraBufferCapacity = 512,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -148,6 +151,39 @@ class AudioPipeline(
         )
     }
 
+    fun setMicMuted(muted: Boolean) {
+        if (_isMicMuted.value == muted) return
+        _isMicMuted.value = muted
+        if (muted) {
+            activeStreamingStt?.cancel()
+            activeStreamingStt = null
+            vad.reset()
+            synchronized(utteranceLock) {
+                utteranceBuffer.reset()
+                utteranceStartedAtMs = null
+                preRollFrames.clear()
+                fallbackSessionBuffer.reset()
+                utteranceFrameRms.clear()
+                utteranceFrameDiffRatios.clear()
+                fallbackPeakRms = 0.0
+            }
+            pendingUtterance.set(null)
+            BuddyTraceBus.record(
+                category = TraceCategory.AUDIO_MIC,
+                title = "Microphone MUTED",
+                detail = "Inbound mic gated; speaker playback unaffected",
+                robotId = _activeRouting.value?.robotId ?: "local"
+            )
+        } else {
+            BuddyTraceBus.record(
+                category = TraceCategory.AUDIO_MIC,
+                title = "Microphone UNMUTED",
+                detail = "Listening resumed",
+                robotId = _activeRouting.value?.robotId ?: "local"
+            )
+        }
+    }
+
     fun stopStream() {
         activeSpeechJob?.cancel()
         activeSpeechJob = null
@@ -174,6 +210,7 @@ class AudioPipeline(
      * Supports both raw PCM16 and Opus (`BinaryAudioFrame.FLAG_OPUS = 0x02`).
      */
     suspend fun ingestRobotAudioFrame(robotId: String, frame: BinaryAudioFrame) {
+        if (_isMicMuted.value) return
         val routing = _activeRouting.value ?: return
         if (routing.robotId != robotId || routing.source != AudioSource.ROBOT_MIC_WIFI) {
             return
@@ -203,6 +240,7 @@ class AudioPipeline(
         pcmBytes: ByteArray,
         isLastFrame: Boolean = false
     ) {
+        if (_isMicMuted.value) return
         val routing = _activeRouting.value ?: return
         if (routing.robotId != robotId || routing.source != AudioSource.PHONE_MIC) {
             return

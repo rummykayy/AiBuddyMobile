@@ -57,7 +57,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.RandomAccessFile
 import kotlin.math.max
 import com.buddy.mobile.feature.models.DeviceModelProfileUi
 import com.buddy.mobile.feature.models.ModelCatalogItemUi
@@ -149,7 +148,7 @@ object AppRuntimeModule {
             // preserves both system prompt + surviving conversation turns without re-prefilling.
             val formattedPrompt = buildString {
                 append("<|im_start|>system\n")
-                append("You are Buddy, a friendly physical robot assistant.\n")
+                append("You are MAVI, a friendly physical robot assistant.\n")
                 append("Respond concisely in 1 to 3 clear English sentences suitable for spoken robot playback.\n")
                 append("<|im_end|>\n")
                 for (turn in contextTurns.takeLast(6)) {
@@ -371,11 +370,11 @@ object AppRuntimeModule {
             val lower = prompt.lowercase()
             val msg = when {
                 lower.contains("good morning") ->
-                    if (prefs.language == BuddyLanguage.TAMIL) "காலை வணக்கம்! நான் Buddy. எப்படி உதவலாம்?" else "Good morning! I'm Buddy, how can I help you today?"
+                    if (prefs.language == BuddyLanguage.TAMIL) "காலை வணக்கம்! நான் MAVI. எப்படி உதவலாம்?" else "Good morning! I'm MAVI, how can I help you today?"
                 lower.contains("good afternoon") ->
-                    if (prefs.language == BuddyLanguage.TAMIL) "மதிய வணக்கம்! நான் Buddy." else "Good afternoon! I'm Buddy, ready to help."
+                    if (prefs.language == BuddyLanguage.TAMIL) "மதிய வணக்கம்! நான் MAVI." else "Good afternoon! I'm MAVI, ready to help."
                 lower.contains("good evening") ->
-                    if (prefs.language == BuddyLanguage.TAMIL) "மாலை வணக்கம்! நான் Buddy." else "Good evening! I'm Buddy, ready to assist."
+                    if (prefs.language == BuddyLanguage.TAMIL) "மாலை வணக்கம்! நான் MAVI." else "Good evening! I'm MAVI, ready to assist."
                 lower.contains("how are you") || lower == "hi" || lower == "hello" || lower.startsWith("hi ") || lower.startsWith("hello ") ->
                     if (prefs.language == BuddyLanguage.TAMIL) "வணக்கம்! நான் நலமாக இருக்கிறேன். உங்களுக்கு எப்படி உதவலாம்?" else "Hi! I'm doing great and ready to help. What would you like to ask?"
                 prefs.language == BuddyLanguage.TAMIL ->
@@ -477,7 +476,7 @@ object AppRuntimeModule {
                     var firstTokenMs: Long? = null
                     var tokenCount = 0
                     var streamErr: String? = null
-                    val chatPrompt = "<|im_start|>system\nYou are Buddy.<|im_end|>\n<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n"
+                    val chatPrompt = "<|im_start|>system\nYou are MAVI.<|im_end|>\n<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n"
                     localInferenceEngine.generateStream(
                         InferenceRequest(
                             requestId = "qual-${UUID.randomUUID()}",

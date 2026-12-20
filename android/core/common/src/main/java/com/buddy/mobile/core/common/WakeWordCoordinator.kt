@@ -8,20 +8,24 @@ sealed interface WakeWordDecision {
 }
 
 /**
- * Pure wake-word parser and conversation window manager for "Buddy".
- * - In WAKE mode (default): ignores ambient background speech until "Buddy" (or Tamil "பட்டி"/"படி")
- *   is heard, then opens a rolling 6-second conversation window so follow-ups need no wake word.
+ * Wake-word parser and Gemini-Live / ChatGPT-Voice-style rolling conversation window for "MAVI".
+ * - In WAKE mode (default): ignores ambient background speech until "Mavi" (or phonetic STT variants
+ *   like "Maavi"/"Mavy"/"Mavie" or Tamil "மாவி") is heard.
+ * - Once awake: opens a rolling 30-second live conversation window that automatically refreshes on
+ *   every user turn and assistant reply so follow-ups feel like a natural continuous voice chat
+ *   without repeating "Mavi".
  */
 object WakeWordCoordinator {
-    const val DEFAULT_CONVERSATION_WINDOW_MS: Long = 20_000L
+    const val WAKE_WORD_NAME: String = "MAVI"
+    const val DEFAULT_CONVERSATION_WINDOW_MS: Long = 30_000L
 
     private val englishWakeRegex = Regex(
-        """(?i)(?:^|[\s,.;:!?])(?:(?:hey|hi|hello|ok|okay)\s+)?(?:buddy|badi)(?:\s*[,.;:!?-]|\s+|$)"""
+        """(?i)(?:^|[\s,.;:!?])(?:(?:hey|hi|hello|ok|okay)\s+)?(?:mavi|maavi|mahvi|mavy|mavie)(?:\s*[,.;:!?-]|\s+|$)"""
     )
-    private val tamilWakePhrases = listOf("பட்டி", "படி", "படீ")
+    private val tamilWakePhrases = listOf("மாவி", "மாவீ", "மேவி")
     private val endPhrases = setOf(
-        "stop listening", "go to sleep", "sleep buddy", "bye buddy", "goodbye buddy",
-        "goodbye", "good bye", "thank you buddy", "thanks buddy", "stop buddy", "போதும்"
+        "stop listening", "go to sleep", "sleep mavi", "bye mavi", "goodbye mavi",
+        "goodbye", "good bye", "thank you mavi", "thanks mavi", "stop mavi", "போதும்"
     )
 
     fun isConversationActive(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -111,7 +115,7 @@ object WakeWordCoordinator {
         val window = BuddyRuntimeConfig.conversationWindow.value
         val currentlyActive = if (speechStartedAtMs == null) isConversationActive(nowMs)
         else speechStartedAtMs in window.lastWakeWordAtMs until window.expiresAtMs &&
-            nowMs - speechStartedAtMs in 0L..15_000L
+            nowMs - speechStartedAtMs in 0L..40_000L
 
         if (!currentlyActive) {
             if (!matchedWake) {
@@ -124,7 +128,7 @@ object WakeWordCoordinator {
                 val ack = if (language == BuddyLanguage.TAMIL) {
                     "சொல்லுங்க, கேட்கிறேன்."
                 } else {
-                    "Yes, go ahead."
+                    "Yes, I'm listening."
                 }
                 WakeWordDecision.WakeOnly(ack)
             } else {
@@ -132,16 +136,19 @@ object WakeWordCoordinator {
             }
         }
 
-        // Conversation window is currently active
+        // Conversation window is currently active (live multi-turn mode)
         val effectiveText = if (matchedWake && remainder.isNotBlank()) remainder else trimmed
         val normalizedEnd = effectiveText.lowercase().replace(Regex("[^a-z\\p{L}\\s]"), " ")
             .replace(Regex("\\s+"), " ").trim()
-        if (trimmed.lowercase().trimEnd('.', ',', '!', '?') in endPhrases || normalizedEnd in endPhrases || (matchedWake && remainder.lowercase() in setOf("bye", "stop", "sleep"))) {
+        if (trimmed.lowercase().trimEnd('.', ',', '!', '?') in endPhrases ||
+            normalizedEnd in endPhrases ||
+            (matchedWake && remainder.lowercase() in setOf("bye", "stop", "sleep"))
+        ) {
             disarmToWakeWord(nowMs)
             val bye = if (language == BuddyLanguage.TAMIL) {
-                "சரி, காத்திருக்கிறேன். தேவைப்படும்போது பட்டி என்று சொல்லுங்கள்."
+                "சரி, காத்திருக்கிறேன். தேவைப்படும்போது மாவி என்று சொல்லுங்கள்."
             } else {
-                "Okay, standing by. Say Buddy whenever you need me."
+                "Okay, standing by. Say Mavi whenever you need me."
             }
             return WakeWordDecision.EndConversation(bye)
         }
@@ -151,35 +158,31 @@ object WakeWordCoordinator {
             val ack = if (language == BuddyLanguage.TAMIL) {
                 "சொல்லுங்க, கேட்கிறேன்."
             } else {
-                "Yes, go ahead."
+                "Yes, I'm listening."
             }
             return WakeWordDecision.WakeOnly(ack)
         }
         return WakeWordDecision.RouteToAi(query = effectiveText, triggeredByWakeWord = matchedWake)
     }
 
-    internal fun extractWakeWordAndRemainder(text: String): Pair<Boolean, String> {
-        val m = englishWakeRegex.find(text)
-        if (m != null) {
-            var after = text.substring(m.range.last + 1).trimStart(',', '.', ';', ':', '!', '?', '-', ' ')
-            // One recognition result can contain several attempts to wake Buddy.
-            while (after.isNotBlank()) {
-                val repeated = englishWakeRegex.matchAt(after, 0) ?: break
-                after = after.substring(repeated.range.last + 1).trimStart(',', '.', ';', ':', '!', '?', '-', ' ')
-            }
-            val before = text.substring(0, m.range.first).trimEnd(',', '.', ';', ':', '!', '?', '-', ' ')
-            val combined = if (after.isNotBlank()) after else before
-            return true to combined.trim()
+    private fun extractWakeWordAndRemainder(text: String): Pair<Boolean, String> {
+        var matched = false
+        var remaining = text
+        while (true) {
+            val match = englishWakeRegex.find(remaining) ?: break
+            matched = true
+            remaining = remaining.removeRange(match.range).trim()
         }
-        for (ta in tamilWakePhrases) {
-            val idx = text.indexOf(ta)
-            if (idx >= 0) {
-                val before = text.substring(0, idx).trim()
-                val after = text.substring(idx + ta.length).trimStart(',', '.', ';', ':', '!', '?', '-', ' ')
-                val combined = if (after.isNotBlank()) after else before
-                return true to combined.trim()
+        for (phrase in tamilWakePhrases) {
+            if (remaining.contains(phrase)) {
+                matched = true
+                remaining = remaining.replace(phrase, " ").trim()
             }
         }
-        return false to text.trim()
+        val cleaned = remaining
+            .replace(Regex("""^[\s,.;:!?-]+"""), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+        return matched to cleaned
     }
 }

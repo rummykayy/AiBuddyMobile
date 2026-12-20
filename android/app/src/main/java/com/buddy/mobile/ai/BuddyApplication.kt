@@ -54,7 +54,7 @@ class BuddyApplication : Application() {
         robotAudioBridge.start()
         BuddyTraceBus.record(
             category = TraceCategory.SYSTEM,
-            title = "Buddy Mobile AI initialized",
+            title = "MAVI AI initialized",
             detail = "Audio bridge started (debugTrace=${BuildConfig.DEBUG})"
         )
         autoActivateInstalledModel()

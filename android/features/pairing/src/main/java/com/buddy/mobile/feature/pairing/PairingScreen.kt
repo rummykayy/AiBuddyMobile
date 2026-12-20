@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -160,7 +159,7 @@ fun PairingScreen(
             blePermissionError = null
             onToggleBleScan()
         } else {
-            blePermissionError = "Bluetooth permissions are required to scan for Buddy robots."
+            blePermissionError = "Bluetooth permissions are required to scan for MAVI robots."
         }
     }
 
@@ -172,10 +171,9 @@ fun PairingScreen(
 
     LazyColumn(
         modifier = modifier
-            .fillMaxSize()
-            .imePadding(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Header + 3-step visual progress bar
         item {
@@ -206,7 +204,7 @@ fun PairingScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (wsConnected) "${state.displayName} Ready" else "Connect Buddy Robot",
+                                text = if (wsConnected) "${state.displayName} Ready" else "Connect MAVI Robot",
                                 style = MaterialTheme.typography.headlineSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -466,7 +464,7 @@ fun PairingScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(ble.name ?: "Buddy Robot", style = MaterialTheme.typography.titleSmall)
+                            Text(ble.name ?: "MAVI Robot", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 "${ble.address} • Signal ${ble.rssi} dBm",
                                 style = MaterialTheme.typography.bodySmall,
@@ -725,7 +723,7 @@ fun PairingScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "${pendingDevice.name ?: "Buddy Robot"} (${pendingDevice.address}, RSSI ${pendingDevice.rssi} dBm)",
+                        text = "${pendingDevice.name ?: "MAVI Robot"} (${pendingDevice.address}, RSSI ${pendingDevice.rssi} dBm)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )

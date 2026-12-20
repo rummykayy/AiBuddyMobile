@@ -96,7 +96,7 @@ class SubscriptionViewModel @Inject constructor(
                 SubscriptionUiState(
                     isOfflineOrSignedOut = true,
                     currentTier = BuddyPlanTier.LOCAL_FREE,
-                    statusMessage = "Running on Local-First Qwen AI (no Buddy Cloud sign-in)."
+                    statusMessage = "Running on Local-First Qwen AI (no MAVI Cloud sign-in)."
                 )
             }
             return

@@ -41,7 +41,7 @@ class MockBleRobotTransport(
         emit(
             DiscoveredRobot(
                 address = "00:11:22:33:44:55",
-                name = "Buddy-Mock-S3",
+                name = "MAVI-Mock-S3",
                 rssi = -48,
                 robotIdHint = simulatedRobotId
             )

@@ -38,8 +38,8 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.update { it.copy(enableWakeWord = enabled) }
         BuddyTraceBus.record(
             category = TraceCategory.SYSTEM,
-            title = "Wake word \"Buddy\" ${if (enabled) "enabled" else "disabled"}",
-            detail = if (enabled) "Requires saying 'Buddy' to start conversation" else "Open-mic continuous mode"
+            title = "Wake word \"Mavi\" ${if (enabled) "enabled" else "disabled"}",
+            detail = if (enabled) "Requires saying 'Mavi' to start conversation" else "Open-mic continuous mode"
         )
     }
 

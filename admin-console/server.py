@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Buddy Mobile AI - Laptop Admin Telemetry, Car Remote & USB/Wi-Fi ESP32-S3-N16R8 Console
+MAVI AI - Laptop Admin Telemetry, Car Remote & USB/Wi-Fi ESP32-S3-N16R8 Console
 Zero-dependency HTTP + SSE server for real-time ESP32-S3-N16R8 <-> Phone <-> AI traces,
 live WebSocket robot control, audio benching, OTA hooks, and USB-Serial CLI bridging.
 
@@ -399,7 +399,7 @@ def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0, *, on_first
             "protocol_version": 1,
             "robot_id": "buddy-esp32s3-01",
             "session_id": "laptop-admin-mic",
-            "message_id": f"m0-{ts}",
+            "message_id": f"m0-{uuid.uuid4().hex[:12]}",
             "sequence": 1,
             "type": "audio.start",
             "timestamp": ts,
@@ -436,7 +436,7 @@ def test_esp32_mic_ws(host: str, port: int, duration_s: float = 2.0, *, on_first
             "protocol_version": 1,
             "robot_id": "buddy-esp32s3-01",
             "session_id": "laptop-admin-mic",
-            "message_id": f"m1-{ts}",
+            "message_id": f"m1-{uuid.uuid4().hex[:12]}",
             "sequence": 2,
             "type": "audio.end",
             "timestamp": ts + 1,
@@ -612,7 +612,7 @@ def probe_esp32_ws(host: str, port: int, play_tone: bool = False) -> dict:
                 "protocol_version": 1,
                 "robot_id": "buddy-esp32s3-01",
                 "session_id": session_id,
-                "message_id": f"t0-{ts}",
+                "message_id": f"t0-{uuid.uuid4().hex[:12]}",
                 "sequence": 3,
                 "type": "audio.start",
                 "timestamp": ts,
@@ -634,7 +634,7 @@ def probe_esp32_ws(host: str, port: int, play_tone: bool = False) -> dict:
                 "protocol_version": 1,
                 "robot_id": "buddy-esp32s3-01",
                 "session_id": session_id,
-                "message_id": f"t1-{ts}",
+                "message_id": f"t1-{uuid.uuid4().hex[:12]}",
                 "sequence": 4,
                 "type": "audio.end",
                 "timestamp": ts + 1,
@@ -1142,7 +1142,7 @@ def main() -> None:
     ports = list_serial_ports()
     default_com = "COM10" if "COM10" in ports else (ports[0] if ports else "")
 
-    parser = argparse.ArgumentParser(description="Buddy Mobile AI Admin Telemetry Server")
+    parser = argparse.ArgumentParser(description="MAVI AI Admin Telemetry Server")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--esp-host", default="buddy-esp32s3-01.local")
@@ -1163,9 +1163,9 @@ def main() -> None:
         ]
     )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(store))
-    print(f"[BuddyAdmin] Local Dashboard:  http://localhost:{args.port}")
+    print(f"[MAVIAdmin] Local Dashboard:  http://localhost:{args.port}")
     for ip in lan_ips:
-        print(f"[BuddyAdmin] LAN / Phone Trace: http://{ip}:{args.port}/api/traces")
+        print(f"[MAVIAdmin] LAN / Phone Trace: http://{ip}:{args.port}/api/traces")
     server.serve_forever()
 
 

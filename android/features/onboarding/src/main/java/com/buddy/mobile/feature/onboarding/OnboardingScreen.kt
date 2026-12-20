@@ -102,7 +102,7 @@ fun OnboardingScreen(
                     ) {
                         Icon(Icons.Default.Shield, contentDescription = null)
                         Text(
-                            text = "Welcome to Buddy Mobile AI",
+                            text = "Welcome to MAVI AI",
                             style = MaterialTheme.typography.titleLarge
                         )
                     }
@@ -284,7 +284,7 @@ fun OnboardingScreen(
 
                     ConsentToggleRow(
                         title = "Gemini Live Cloud AI",
-                        subtitle = "Allow complex queries to route through Buddy Cloud when online.",
+                        subtitle = "Allow complex queries to route through MAVI Cloud when online.",
                         checked = state.cloudAiConsentGranted,
                         onCheckedChange = onCloudAiConsentChanged
                     )

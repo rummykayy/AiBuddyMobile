@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.WorkspacePremium
-import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -98,8 +97,8 @@ fun SettingsScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             OutlinedCard(
@@ -171,8 +170,8 @@ fun SettingsScreen(
                         )
                     }
                     SettingToggleRow(
-                        title = "Require Wake Word (\"Buddy\")",
-                        subtitle = "Ignores background room noise until you say \"Buddy\", then keeps conversation active for 45s",
+                        title = "Require Wake Word (\"Mavi\")",
+                        subtitle = "Ignores background room noise until you say \"Mavi\", then keeps conversation active for 30s",
                         checked = settings.enableWakeWord,
                         onCheckedChange = onToggleWakeWord
                     )

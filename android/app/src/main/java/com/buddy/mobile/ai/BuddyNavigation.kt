@@ -2,7 +2,7 @@ package com.buddy.mobile.ai
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
@@ -16,7 +16,7 @@ enum class BuddyDestination(
 ) {
     DASHBOARD("dashboard", "Home", Icons.Default.Dashboard, true),
     PAIRING("pairing", "Pair", Icons.Default.Bluetooth, true),
-    CONVERSATION("conversation", "Talk", Icons.Default.Chat, true),
+    CONVERSATION("conversation", "Talk", Icons.AutoMirrored.Filled.Chat, true),
     MODELS("models", "Models", Icons.Default.Memory, true),
     SETTINGS("settings", "Settings", Icons.Default.Settings, true),
     MEMORY("memory", "Memory", showInTopLevelNav = false),

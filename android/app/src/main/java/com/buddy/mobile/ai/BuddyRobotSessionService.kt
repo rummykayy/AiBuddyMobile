@@ -265,10 +265,10 @@ class BuddyRobotSessionService : Service() {
         if (existing == null) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Buddy Robot Active Session",
+                "MAVI Robot Active Session",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Shown while Buddy Mobile AI is connected to a paired robot or streaming voice audio."
+                description = "Shown while MAVI AI is connected to a paired robot or streaming voice audio."
                 setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
@@ -313,7 +313,7 @@ class BuddyRobotSessionService : Service() {
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Buddy Robot Session Active")
+            .setContentTitle("MAVI Robot Session Active")
             .setContentText(detail)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)

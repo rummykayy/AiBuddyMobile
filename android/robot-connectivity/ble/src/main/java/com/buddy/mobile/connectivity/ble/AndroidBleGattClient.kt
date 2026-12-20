@@ -369,7 +369,7 @@ class AndroidBleGattClient @Inject constructor(
                 pendingConnect?.complete(Unit)
             } else {
                 pendingConnect?.completeExceptionally(
-                    IllegalStateException("Buddy BLE service not found (status=$status)")
+                    IllegalStateException("MAVI BLE service not found (status=$status)")
                 )
             }
             pendingConnect = null
