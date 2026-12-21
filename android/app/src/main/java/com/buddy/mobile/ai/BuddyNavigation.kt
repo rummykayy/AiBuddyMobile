@@ -19,6 +19,7 @@ enum class BuddyDestination(
     CONVERSATION("conversation", "Talk", Icons.AutoMirrored.Filled.Chat, true),
     MODELS("models", "Models", Icons.Default.Memory, true),
     SETTINGS("settings", "Settings", Icons.Default.Settings, true),
+    MODES("modes", "Robot Modes", showInTopLevelNav = false),
     MEMORY("memory", "Memory", showInTopLevelNav = false),
     ONBOARDING("onboarding", "Onboarding", showInTopLevelNav = false),
     SUBSCRIPTION("subscription", "Subscription", showInTopLevelNav = false)

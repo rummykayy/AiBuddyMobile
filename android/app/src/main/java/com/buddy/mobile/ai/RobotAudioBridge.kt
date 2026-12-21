@@ -89,14 +89,27 @@ class RobotAudioBridge @Inject constructor(
     fun start() {
         if (!started.compareAndSet(false, true)) return
 
-        // Sync selected robot mode to ESP32-S3 whenever mode changes or WS reconnects.
+        // Sync selected robot mode & per-mode overrides to ESP32-S3 and local mic mute.
         scope.launch {
             combine(
                 webSocketClient.connectionState,
                 BuddyRuntimeConfig.prefs
-            ) { connection, prefs -> connection to prefs.robotMode }.collectLatest { (connection, mode) ->
+            ) { connection, prefs ->
+                Triple(connection, prefs.robotMode, prefs.configFor(prefs.robotMode))
+            }.collectLatest { (connection, mode, cfg) ->
+                audioPipeline.setMicMuted(!cfg.micEnabled)
                 if (connection != WebSocketConnectionState.CONNECTED) return@collectLatest
-                webSocketClient.sendEnvelope("robot.mode.set", buildJsonObject { put("mode", mode.wireName) })
+                webSocketClient.sendEnvelope(
+                    "robot.mode.set",
+                    buildJsonObject {
+                        put("mode", mode.wireName)
+                        put("light", cfg.oledLightEnabled)
+                        put("mic", cfg.micEnabled)
+                        put("speaker", cfg.speakerEnabled)
+                        put("motors", cfg.motorsEnabled)
+                        put("camera", cfg.cameraEnabled)
+                    }
+                )
             }
         }
 

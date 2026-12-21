@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -318,6 +319,16 @@ fun BuddyAppShell(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                     NavigationDrawerItem(
+                        selected = currentBuddyDest == BuddyDestination.MODES,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            navigateSecondary(BuddyDestination.MODES)
+                        },
+                        icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                        label = { Text("Robot Modes") },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    NavigationDrawerItem(
                         selected = currentBuddyDest == BuddyDestination.MEMORY,
                         onClick = {
                             scope.launch { drawerState.close() }
@@ -443,6 +454,7 @@ fun BuddyAppShell(
                                                 BuddyDestination.CONVERSATION -> "MAVI Live"
                                                 BuddyDestination.MODELS -> "Local Models"
                                                 BuddyDestination.SETTINGS -> "Settings"
+                                                BuddyDestination.MODES -> "Robot Modes"
                                                 else -> currentBuddyDest.label
                                             },
                                             style = MaterialTheme.typography.titleMedium,
@@ -477,6 +489,17 @@ fun BuddyAppShell(
                                 }
                             },
                             actions = {
+                                if (currentBuddyDest != BuddyDestination.MODES) {
+                                    IconButton(
+                                        onClick = { navigateSecondary(BuddyDestination.MODES) }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Tune,
+                                            contentDescription = "Robot Modes",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
                                 if (currentBuddyDest != BuddyDestination.MEMORY) {
                                     IconButton(
                                         onClick = { navigateSecondary(BuddyDestination.MEMORY) }
@@ -722,6 +745,9 @@ fun BuddyAppShell(
                                     onOpenMemory = { navigateSecondary(BuddyDestination.MEMORY) },
                                     onOpenSubscription = { navigateSecondary(BuddyDestination.SUBSCRIPTION) }
                                 )
+                            }
+                            composable(BuddyDestination.MODES.route) {
+                                RobotModesScreen()
                             }
                             composable(BuddyDestination.MEMORY.route) {
                                 MemoryRoute()

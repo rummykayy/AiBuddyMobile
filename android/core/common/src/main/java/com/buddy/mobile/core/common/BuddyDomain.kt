@@ -154,6 +154,22 @@ enum class MaviRobotMode(
     }
 }
 
+data class MaviModeConfig(
+    val oledLightEnabled: Boolean = true,
+    val micEnabled: Boolean = true,
+    val speakerEnabled: Boolean = true,
+    val motorsEnabled: Boolean = true,
+    val cameraEnabled: Boolean = false
+)
+
+fun MaviRobotMode.defaultConfig(): MaviModeConfig = MaviModeConfig(
+    oledLightEnabled = this != MaviRobotMode.QUIET,
+    micEnabled = !defaultMicMuted,
+    speakerEnabled = this != MaviRobotMode.QUIET && this != MaviRobotMode.SENTRY,
+    motorsEnabled = !motorsLocked,
+    cameraEnabled = cameraActive
+)
+
 data class BuddyRuntimePrefs(
     val language: BuddyLanguage = BuddyLanguage.ENGLISH,
     val enableWebSearchGrounding: Boolean = true,
@@ -162,8 +178,12 @@ data class BuddyRuntimePrefs(
     val enableWakeWord: Boolean = true,
     val wakeWord: String = "MAVI",
     val robotMode: MaviRobotMode = MaviRobotMode.COMPANION,
-    val cameraUrl: String = ""
-)
+    val cameraUrl: String = "",
+    val modeConfigs: Map<MaviRobotMode, MaviModeConfig> = emptyMap()
+) {
+    fun configFor(mode: MaviRobotMode = robotMode): MaviModeConfig =
+        modeConfigs[mode] ?: mode.defaultConfig()
+}
 
 object BuddyRuntimeConfig {
     private val _prefs = MutableStateFlow(BuddyRuntimePrefs())
